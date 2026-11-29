@@ -5,7 +5,6 @@ import org.polyfrost.oneconfig.api.config.v1.Config;
 import org.polyfrost.oneconfig.api.config.v1.Property;
 import org.polyfrost.oneconfig.api.config.v1.Tree;
 import org.polyfrost.oneconfig.api.config.v1.Visualizer;
-import org.polyfrost.oneconfig.api.config.v1.annotations.Button;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Checkbox;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Dropdown;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Keybind;
@@ -37,7 +36,7 @@ import java.io.File;
 public final class AurenderConfig extends Config {
     /** The page's tabs are its categories: Settings, then one per Library kind. */
     private static final String SETTINGS = "Settings";
-    private static final String RECORDING = "Recording", REPLAYS = "Replays", KEYS = "Keys", OBS = "OBS", ADVANCED = "Advanced";
+    private static final String RECORDING = "Recording", REPLAYS = "Replays", SOUND = "Sound", KEYS = "Keys", ADVANCED = "Advanced";
     /** No upper limit (the player's wish): the largest whole number the field can hold. */
     private static final float NO_MAX = Integer.MAX_VALUE;
 
@@ -90,6 +89,15 @@ public final class AurenderConfig extends Config {
     @Slider(title = "Sound volume", category = SETTINGS, subcategory = REPLAYS, min = 0, max = 100, step = 1)
     public static float soundVolume = 50;
 
+    // ---- Sound (SoundCapture) -------------------------------------------------------------------------------------
+
+    @Switch(title = "Record sound", category = SETTINGS, subcategory = SOUND,
+            description = "Videos get four tracks: Minecraft, Discord, your mic and the rest of your PC.")
+    public static boolean recordSound = true;
+
+    @Switch(title = "Record mic", category = SETTINGS, subcategory = SOUND)
+    public static boolean recordMic = true;
+
     // ---- Keys (saved by OneConfig, mirrored to Minecraft's Controls menu; only while no screen is open) -----------
 
     @Keybind(title = "Start recording", category = SETTINGS, subcategory = KEYS)
@@ -109,30 +117,6 @@ public final class AurenderConfig extends Config {
             .key(Platform.compatibility().keys().getKeyPageUp())
             .action((Runnable) Recorder::saveReplayKey)
             .build();
-
-    // ---- OBS (obs-websocket, see Obs) ------------------------------------------------------------------------------
-
-    @Switch(title = "Connect to OBS", category = SETTINGS, subcategory = OBS)
-    public static boolean obsEnabled = false;
-
-    @Number(title = "Port", category = SETTINGS, subcategory = OBS, min = 1, max = 65535)
-    public static int obsPort = 4455;
-
-    /** Drawn masked (MaskedText), so it isn't readable on stream. Empty = OBS's own login is read (Obs.login). */
-    @Text(title = "Password", category = SETTINGS, subcategory = OBS)
-    public static String obsPassword = "";
-
-    @Switch(title = "F6/F7 drive OBS", category = SETTINGS, subcategory = OBS)
-    public static boolean obsDriveRecordings = false;
-
-    @Button(title = "Test connection", text = "Test", category = SETTINGS, subcategory = OBS)
-    public static void testObs() {
-        try {
-            Obs.test();
-        } catch (Throwable t) {
-            SubFrameMod.problem("OBS test", t);
-        }
-    }
 
     // ---- Advanced ------------------------------------------------------------------------------------------------
 
@@ -172,10 +156,8 @@ public final class AurenderConfig extends Config {
         saveOnChange("soundVolume");
         saveOnChange("showIndicator");
         saveOnChange("showContainers");
-        saveOnChange("obsEnabled");
-        saveOnChange("obsPort");
-        saveOnChange("obsPassword");
-        saveOnChange("obsDriveRecordings");
+        saveOnChange("recordSound");
+        saveOnChange("recordMic");
         saveOnChange("ffmpegPath");
         saveOnChange("vaapiDevice");
         saveOnChange("warmupFrames");
@@ -207,10 +189,8 @@ public final class AurenderConfig extends Config {
             case "soundVolume": return Math.round(soundVolume);
             case "showIndicator": return showIndicator;
             case "showContainers": return showContainers;
-            case "obsEnabled": return obsEnabled;
-            case "obsPort": return obsPort;
-            case "obsPassword": return obsPassword;
-            case "obsDriveRecordings": return obsDriveRecordings;
+            case "recordSound": return recordSound;
+            case "recordMic": return recordMic;
             case "ffmpegPath": return ffmpegPath;
             case "vaapiDevice": return vaapiDevice;
             case "warmupFrames": return warmupFrames;
@@ -233,21 +213,13 @@ public final class AurenderConfig extends Config {
         soundVolume = SubFrameMod.soundVolume;
         showIndicator = SubFrameMod.showIndicator;
         showContainers = SubFrameMod.showContainers;
-        obsEnabled = SubFrameMod.obsEnabled;
-        obsPort = SubFrameMod.obsPort;
-        obsPassword = SubFrameMod.obsPassword;
-        obsDriveRecordings = SubFrameMod.obsDriveRecordings;
+        recordSound = SubFrameMod.recordSound;
+        recordMic = SubFrameMod.recordMic;
         ffmpegPath = SubFrameMod.ffmpegPath;
         vaapiDevice = SubFrameMod.vaapiDevice;
         warmupFrames = SubFrameMod.warmupFrames;
         asyncReadback = SubFrameMod.asyncReadback;
 
-        Property<?> password = tree.getProp("obsPassword");
-        if (password != null) {
-            password.addMetadata("visualizer", MaskedText.visualizer);
-        } else {
-            SubFrameMod.LOG.warn("Settings page: no obsPassword row to mask");
-        }
         recordings.build(tree);
         replays.build(tree);
         save();

@@ -278,14 +278,14 @@ final class RenderJob {
     /**
      * The streams to join: every track ("0") when the clips' audio tracks line up (same count, rates and layouts),
      * else the picture only ("0:v").
-     * Clips without OBS audio get silent tracks first when other clips have some, so the join keeps the sound.
+     * Clips without sound get silent tracks first when other clips have some, so the join keeps the sound.
      */
     private String audioForJoin() {
         try {
-            List<ObsAudio.Info> infos = new ArrayList<ObsAudio.Info>();
-            ObsAudio.Info ref = null;
+            List<SoundMux.Info> infos = new ArrayList<SoundMux.Info>();
+            SoundMux.Info ref = null;
             for (File s : segments) {
-                ObsAudio.Info i = ObsAudio.probe(SubFrameMod.ffmpegPath, s);
+                SoundMux.Info i = SoundMux.probe(SubFrameMod.ffmpegPath, s);
                 infos.add(i);
                 if (ref == null || i.audio > ref.audio) {
                     ref = i;
@@ -296,7 +296,7 @@ final class RenderJob {
             }
             for (int n = 0; n < segments.size(); n++) {
                 int tracks = infos.get(n).audio;
-                if (tracks == 0 && ObsAudio.addSilence(SubFrameMod.ffmpegPath, segments.get(n), ref.audioFormats)) {
+                if (tracks == 0 && SoundMux.addSilence(SubFrameMod.ffmpegPath, segments.get(n), ref.audioFormats, ref.audioTitles)) {
                     tracks = ref.audio;
                 }
                 if (tracks != ref.audio) {

@@ -504,7 +504,7 @@ final class ReplayManagerScreen extends GuiScreen {
             if (rangeFile.exists()) {
                 rangeFile.renameTo(RenderRange.file(target));
             }
-            ObsFiles.renamed(file, target);
+            SoundFiles.renamed(file, target);
             for (File v : Library.videosOf(file)) {
                 File to = new File(v.getParentFile(), name + v.getName().substring(old.length()));
                 if (!to.exists()) {
@@ -541,14 +541,14 @@ final class ReplayManagerScreen extends GuiScreen {
         private final ReplayManagerScreen back;
         private final File file;
         private final List<File> videos;
-        /** Its OBS file, or null. */
-        private final File obs;
+        /** Its sound file, or null. */
+        private final File sound;
 
         DeleteScreen(ReplayManagerScreen back, File file) {
             this.back = back;
             this.file = file;
             this.videos = videosOf(file);
-            this.obs = ObsFiles.obsFile(file);
+            this.sound = SoundFiles.existing(file);
         }
 
         @Override
@@ -575,8 +575,8 @@ final class ReplayManagerScreen extends GuiScreen {
                 mc.displayGuiScreen(back);
                 return;
             }
-            ObsFiles.deleted(file); // first: it reads the sidecar next to the recording
             file.delete();
+            SoundFiles.deleted(file);
             LiveCapture.liveFile(file).delete();
             RenderRange.file(file).delete();
             new File(Library.logs(), "record-" + baseName(file) + ".log").delete();
@@ -608,7 +608,7 @@ final class ReplayManagerScreen extends GuiScreen {
             for (File v : videos) {
                 vs += sizeOf(v);
             }
-            drawCenteredString(fontRendererObj, "Recording " + bytes(file.length()) + (obs != null ? ", OBS file " + bytes(obs.length()) : "")
+            drawCenteredString(fontRendererObj, "Recording " + bytes(file.length()) + (sound != null ? ", sound " + bytes(sound.length()) : "")
                     + (videos.isEmpty() ? ", no rendered videos" : ", " + videos.size() + " rendered video(s) " + bytes(vs)), width / 2, height / 2 - 24, 0xA0A0A0);
             drawCenteredString(fontRendererObj, "This cannot be undone.", width / 2, height / 2 - 10, 0xFF7777);
             super.drawScreen(mouseX, mouseY, partialTicks);

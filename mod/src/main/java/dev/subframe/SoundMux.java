@@ -11,128 +11,88 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.Properties;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Puts the audio of a recording's or replay's OBS file ({@link ObsFiles}) into a finished render, lined up by the
- * clock: the recording knows the clock time of its first frame, the sidecar when OBS's file began or ended. Every
- * audio track of the OBS file goes in; the video stream is copied untouched, and the audio is cut and padded with
- * silence to exactly the video's length. The video is replaced in one rename, and only when the new file checks out:
- * any problem leaves the silent video as it was.
- *
- * <p>Where the OBS file sits on the clock. OBS cuts its file at the moment it is asked, so the file's end is the
- * request; its events come at other moments. Measured 2026-11-29 by matching OBS's picture against a render:
- * <ul>
- *   <li>replays end when SaveReplayBuffer was sent ({@code requestMs}). ReplayBufferSaved ({@code savedMs}) only
- *   comes after the file is written (618 ms later for a 16-second file), so it is the fallback.</li>
- *   <li>recordings end when StopRecord was sent ({@code stopRequestMs}). OBS's file started 0.70 s after
- *   Aurender's recording, while OBS said "started" after 41 ms (it was still starting its encoder) and "stopped"
- *   0.5 s after the end, so neither is a good anchor. Files from before stopRequestMs was saved go by the
- *   recording's own end, which is when Aurender sent the stop (0.63 s there, two OBS frames off the measured 0.70).</li>
- * </ul>
+ * Puts a recording's sound file ({@link SoundFiles}) into a finished render: every track (Minecraft, Discord, Mic,
+ * Desktop), titled, lined up with the picture. The sound file's time 0 is the recording's first frame, so the only
+ * timing is where the render starts in the recording (and its speed). The video stream is copied untouched; the
+ * sound is cut and padded with silence to exactly the video's length and encoded as AAC. The video is replaced in one
+ * rename, and only when the new file checks out: any problem leaves the silent video as it was.
  */
-final class ObsAudio {
-    private ObsAudio() {
+final class SoundMux {
+    private SoundMux() {
     }
 
-    /** AAC bitrate per audio track: the OBS audio is decoded to cut it to the sample, so it is encoded again. */
+    /** AAC bitrate per track. */
     private static final String AUDIO_BITRATE = "320k";
-
-    /** Where a render sits in its recording, on the clock. */
-    static final class Timing {
-        /** The recording's first-frame clock time (epoch ms), -1 when it has none (files from before version 17). */
-        final long clockMs;
-        /** The recording's length: its last frame is at clockMs plus this. */
-        final double recordingSeconds;
-        /** Where the render starts in the recording. */
-        final double startSeconds;
-        /** Recorded seconds each video second covers: 1 normally, 0.5 for half-speed slow motion. */
-        final double speed;
-
-        Timing(long clockMs, double recordingSeconds, double startSeconds, double speed) {
-            this.clockMs = clockMs;
-            this.recordingSeconds = recordingSeconds;
-            this.startSeconds = startSeconds;
-            this.speed = speed;
-        }
-    }
+    /** Sound being added right now (SelfTest waits for it). */
+    static final AtomicInteger RUNNING = new AtomicInteger();
 
     /**
-     * After a render: adds the OBS audio to {@code video} when {@code recording} has an OBS file. With {@code wait}
-     * it runs here and returns when done (render jobs join the clips next); otherwise on its own thread.
+     * After a render: adds the sound to {@code video} when {@code recording} has a sound file. {@code startSeconds}
+     * is where the render starts in the recording, {@code speed} the recorded seconds each video second covers (0.5
+     * for half-speed slow motion). With {@code wait} it runs here and returns when done (render jobs join the clips
+     * next); otherwise on its own thread.
      */
-    static void afterRender(final File video, final File recording, final Timing timing, boolean wait) {
-        if (ObsFiles.read(recording) == null) {
-            return; // nothing paired: the render stays exactly as it was (SelfTest has no OBS files)
+    static void afterRender(final File video, final File recording, final double startSeconds, final double speed, boolean wait) {
+        final File sound = SoundFiles.existing(recording);
+        if (sound == null) {
+            return; // no sound: the render stays exactly as it was
         }
+        RUNNING.incrementAndGet();
         Runnable r = new Runnable() {
             public void run() {
                 try {
-                    String result = add(SubFrameMod.ffmpegPath, video, recording, timing);
+                    String result = add(SubFrameMod.ffmpegPath, video, sound, startSeconds, speed);
                     SubFrameMod.LOG.info("[audio] " + video.getName() + ": " + result);
                 } catch (Throwable t) {
-                    SubFrameMod.LOG.error("[audio] could not add OBS's audio to " + video.getName() + "; the video stays silent", t);
+                    SubFrameMod.LOG.error("[audio] could not add the sound to " + video.getName() + "; the video stays silent", t);
+                } finally {
+                    RUNNING.decrementAndGet();
                 }
             }
         };
         if (wait) {
             r.run();
         } else {
-            Thread t = new Thread(r, "Aurender-OBS-Audio");
+            Thread t = new Thread(r, "Aurender-Audio");
             t.setDaemon(true);
             t.start();
         }
     }
 
     /** Does the work of {@link #afterRender}; returns what happened, for the log. */
-    static String add(String ffmpeg, File video, File recording, Timing t)
+    static String add(String ffmpeg, File video, File sound, double startSeconds, double speed)
             throws IOException, InterruptedException {
-        Properties side = ObsFiles.read(recording);
-        if (side == null) {
-            return "no OBS file";
-        }
-        File obs = ObsFiles.obsFile(recording);
-        if (obs == null) {
-            return "OBS audio missing: " + side.getProperty("file") + " is not next to " + recording.getName() + " any more";
-        }
-        if (t.clockMs < 0) {
-            return "the recording is from before clock times were saved, so its OBS audio can't be lined up";
-        }
         if (!video.isFile() || video.length() == 0) {
-            return "no video to add the audio to";
+            return "no video to add the sound to";
         }
-        Info o = probe(ffmpeg, obs);
+        Info o = probe(ffmpeg, sound);
         if (o.audio == 0) {
-            return obs.getName() + " has no audio";
+            return sound.getName() + " has no tracks";
         }
         Info v = probe(ffmpeg, video);
         if (v.duration <= 0) {
             return "could not read the video's length";
         }
         if (v.audio > 0) {
-            return "the video already has audio";
+            return "the video already has sound";
         }
-        Anchor a = anchor(side, o.duration, t.clockMs + t.recordingSeconds * 1000.0);
-        if (a == null) {
-            return "the OBS sidecar has no usable time (" + side + ")";
-        }
-        double videoStartMs = t.clockMs + t.startSeconds * 1000.0;
-        double offset = (videoStartMs - a.startMs) / 1000.0; // seconds into the OBS file where the video starts
-        double need = v.duration * t.speed;                     // OBS seconds the video covers
-        String plan = String.format(Locale.ROOT, "OBS file %s (%.3f s, %d audio track(s)) starts at clock %.0f (%s); "
-                        + "video starts at clock %.0f (recording clock %d + %.3f s), %.3f s long, speed %.3f: offset %+.3f s",
-                obs.getName(), o.duration, o.audio, a.startMs, a.how, videoStartMs, t.clockMs, t.startSeconds, v.duration, t.speed, offset);
+        double offset = Math.max(0, startSeconds); // seconds into the sound file where the video starts
+        String plan = String.format(Locale.ROOT, "%s (%.3f s, %d track(s) %s); video %.3f s from %.3f s in the recording, speed %.3f",
+                sound.getName(), o.duration, o.audio, o.audioTitles, v.duration, offset, speed);
         SubFrameMod.LOG.info("[audio] " + plan);
-        if (offset >= o.duration || offset + need <= 0) {
-            return "the OBS file does not cover this part of the recording (" + plan + ")";
+        if (offset >= o.duration) {
+            return "the sound file does not cover this part of the recording (" + plan + ")";
         }
 
         File tmp = new File(video.getParentFile(), "." + video.getName() + ".audio" + extension(video.getName()));
         tmp.delete();
         tmp.deleteOnExit();
-        List<String> cmd = command(ffmpeg, video, obs, tmp, v, o, offset, t.speed);
+        List<String> cmd = command(ffmpeg, video, sound, tmp, v, o, offset, speed);
         Run run = run(cmd);
         if (run.code != 0 || !tmp.isFile() || tmp.length() == 0) {
             tmp.delete();
@@ -145,71 +105,20 @@ final class ObsAudio {
                     out.video, out.audio, out.duration, v.video, o.audio, v.duration);
         }
         replace(tmp, video);
-        return "added " + o.audio + " OBS audio track(s)";
-    }
-
-    /** Where the OBS file starts on the clock, and from which sidecar time. */
-    static final class Anchor {
-        final double startMs;
-        final String how;
-
-        Anchor(double startMs, String how) {
-            this.startMs = startMs;
-            this.how = how;
-        }
+        return "added " + o.audio + " sound track(s) " + o.audioTitles;
     }
 
     /**
-     * See the class comment. {@code recordingEndMs}: the clock time of the recording's last frame, for recordings
-     * whose sidecar has no stopRequestMs. Null when there is no time to go by.
+     * ffmpeg: the video (copied), then the sound file from the offset, each track brought to the video's timeline:
+     * sped up or slowed down with the video (see tempo), padded with silence at the end and cut to the video's length.
      */
-    static Anchor anchor(Properties side, double obsSeconds, double recordingEndMs) {
-        long request = time(side, "requestMs"), saved = time(side, "savedMs");
-        long stopRequest = time(side, "stopRequestMs"), stopped = time(side, "stoppedMs");
-        double len = obsSeconds * 1000.0;
-        if ("replay".equals(side.getProperty("kind"))) {
-            if (request >= 0) {
-                return new Anchor(request - len, "ends at the save request " + request);
-            }
-            if (saved >= 0) {
-                return new Anchor(saved - len, "ends when OBS said saved, " + saved);
-            }
-            return null;
-        }
-        if (stopRequest >= 0) {
-            return new Anchor(stopRequest - len, "ends at the stop request " + stopRequest);
-        }
-        if (recordingEndMs > 0) {
-            return new Anchor(recordingEndMs - len, "ends with the recording, " + Math.round(recordingEndMs));
-        }
-        if (stopped >= 0) {
-            return new Anchor(stopped - len, "ends when OBS said stopped, " + stopped);
-        }
-        return null;
-    }
-
-    private static long time(Properties p, String key) {
-        try {
-            return Long.parseLong(p.getProperty(key, "-1").trim());
-        } catch (NumberFormatException e) {
-            return -1;
-        }
-    }
-
-    /**
-     * ffmpeg: the video (copied), then the OBS file, seeked to the offset (or delayed by it, when OBS started after the
-     * video), each audio track brought to the video's timeline: silence up front where OBS hadn't started, sped up or
-     * slowed down with the video (see tempo), padded with silence at the end and cut to the video's length.
-     */
-    static List<String> command(String ffmpeg, File video, File obs, File out, Info v, Info o, double offset, double speed) {
+    static List<String> command(String ffmpeg, File video, File sound, File out, Info v, Info o, double offset, double speed) {
         List<String> cmd = new ArrayList<String>(Arrays.asList(ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
                 "-i", video.getAbsolutePath()));
         if (offset > 0) {
             cmd.addAll(Arrays.asList("-ss", seconds(offset)));
-        } else if (offset < 0) {
-            cmd.addAll(Arrays.asList("-itsoffset", seconds(-offset)));
         }
-        cmd.addAll(Arrays.asList("-i", obs.getAbsolutePath()));
+        cmd.addAll(Arrays.asList("-i", sound.getAbsolutePath()));
         StringBuilder graph = new StringBuilder();
         String len = seconds(v.duration);
         int tracks = o.audio;
@@ -217,7 +126,6 @@ final class ObsAudio {
             if (i > 0) {
                 graph.append(';');
             }
-            // first_pts=0: the track starts at the video's 0, with silence before OBS's first sample (a delayed start)
             graph.append("[1:a:").append(i).append("]aresample=async=1:first_pts=0");
             graph.append(tempo(speed, rate(o.audioFormats.get(i))));
             graph.append(",asetpts=N/SR/TB,apad=whole_dur=").append(len).append(",atrim=duration=").append(len);
@@ -227,8 +135,19 @@ final class ObsAudio {
         for (int i = 0; i < tracks; i++) {
             cmd.addAll(Arrays.asList("-map", "[a" + i + "]"));
         }
+        titles(cmd, o.audioTitles);
         output(cmd, v, out);
         return cmd;
+    }
+
+    /** Each track's title, as the stream title and (for mp4) the handler name players show. */
+    private static void titles(List<String> cmd, List<String> titles) {
+        for (int i = 0; i < titles.size(); i++) {
+            String t = titles.get(i);
+            if (t != null && !t.isEmpty()) {
+                cmd.addAll(Arrays.asList("-metadata:s:a:" + i, "title=" + t, "-metadata:s:a:" + i, "handler_name=" + t));
+            }
+        }
     }
 
     /** The output end of a command: the picture copied as it was (tag and timescale kept), the audio as AAC. */
@@ -244,10 +163,11 @@ final class ObsAudio {
     }
 
     /**
-     * Gives a silent video silent audio tracks shaped like {@code formats} ("48000 stereo" each, from {@link Info}),
-     * so it can be joined with clips that have OBS audio. False (and the video as it was) when that failed.
+     * Gives a silent video silent tracks shaped like {@code formats} ("48000 stereo" each, from {@link Info}) and
+     * titled {@code titles}, so it can be joined with clips that have sound. False (and the video as it was) when that
+     * failed.
      */
-    static boolean addSilence(String ffmpeg, File video, List<String> formats) {
+    static boolean addSilence(String ffmpeg, File video, List<String> formats, List<String> titles) {
         File tmp = new File(video.getParentFile(), "." + video.getName() + ".silence" + extension(video.getName()));
         try {
             Info v = probe(ffmpeg, video);
@@ -265,6 +185,7 @@ final class ObsAudio {
             for (int i = 0; i < formats.size(); i++) {
                 cmd.addAll(Arrays.asList("-map", (i + 1) + ":a"));
             }
+            titles(cmd, titles);
             output(cmd, v, tmp);
             Run r = run(cmd);
             Info out = r.code == 0 && tmp.isFile() ? probe(ffmpeg, tmp) : null;
@@ -332,26 +253,42 @@ final class ObsAudio {
         long timescale;
         /** Per audio track: "48000 stereo" (sample rate, channel layout) and the like, for making matching silence. */
         final List<String> audioFormats = new ArrayList<String>();
+        /** Per audio track: its title ("" when it has none). */
+        final List<String> audioTitles = new ArrayList<String>();
     }
 
     private static final Pattern DURATION = Pattern.compile("Duration: (\\d+):(\\d+):(\\d+(?:\\.\\d+)?)");
     private static final Pattern STREAM = Pattern.compile("^\\s*Stream #0:\\d+.*?: (Video|Audio): (.*)$");
     private static final Pattern TBN = Pattern.compile("(\\d+(?:\\.\\d+)?)(k?) tbn");
     private static final Pattern AUDIO_FORMAT = Pattern.compile("(\\d+) Hz, ([^,]+)");
+    private static final Pattern TITLE = Pattern.compile("^\\s+(?:title|handler_name)\\s*:\\s*(.*)$");
 
     /** Streams from {@code ffmpeg -i}; the length from ffprobe when it is there (to the microsecond), else ffmpeg's. */
     static Info probe(String ffmpeg, File f) throws IOException, InterruptedException {
         Info info = new Info();
         Run r = run(Arrays.asList(ffmpeg, "-hide_banner", "-nostdin", "-i", f.getAbsolutePath()));
+        boolean inAudio = false;
         for (String line : r.output.split("\\r?\\n")) {
+            Matcher tm = TITLE.matcher(line);
+            if (inAudio && tm.find()) {
+                int last = info.audioTitles.size() - 1;
+                if (info.audioTitles.get(last).isEmpty() || line.contains("title")) {
+                    info.audioTitles.set(last, tm.group(1).trim());
+                }
+                continue;
+            }
             Matcher m = DURATION.matcher(line);
             if (m.find()) {
                 info.duration = Integer.parseInt(m.group(1)) * 3600 + Integer.parseInt(m.group(2)) * 60 + Double.parseDouble(m.group(3));
             }
             m = STREAM.matcher(line);
             if (!m.find()) {
+                if (line.matches("^\\s*Stream #.*") || line.matches("^\\S.*")) {
+                    inAudio = false;
+                }
                 continue;
             }
+            inAudio = m.group(1).equals("Audio");
             if (m.group(1).equals("Video")) {
                 // the cover art some files carry is a "video" stream too
                 if (line.contains("attached pic")) {
@@ -367,6 +304,7 @@ final class ObsAudio {
                 info.audio++;
                 Matcher a = AUDIO_FORMAT.matcher(m.group(2));
                 info.audioFormats.add(a.find() ? a.group(1) + " " + a.group(2).trim() : "");
+                info.audioTitles.add("");
             }
         }
         double exact = ffprobeDuration(ffmpeg, f);

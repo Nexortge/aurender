@@ -2164,10 +2164,10 @@ final class Replay {
         if (sink != null) {
             sink.close();
             if (sink instanceof FfmpegSink) {
-                // the finished video gets the OBS file's audio (none paired: nothing happens). Render jobs wait for it,
+                // the finished video gets the recording's sound (none: nothing happens). Render jobs wait for it,
                 // since the clips are joined next; a render from the menus gets it in the background
-                ObsAudio.afterRender(outFile, recFile, new ObsAudio.Timing(rec.clockMs, (rec.endTime() - rec.startTime()) / 1e9,
-                        (rangeStartT - rec.startTime()) / 1e9, frameDur * outFps / 1e9), RenderJob.active());
+                SoundMux.afterRender(outFile, recFile, (rangeStartT - rec.startTime()) / 1e9, frameDur * outFps / 1e9,
+                        RenderJob.active());
             }
         }
         if (acc != null) {

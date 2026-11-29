@@ -67,13 +67,9 @@ public final class SubFrameMod implements ClientModInitializer {
     static String encoderMode = "auto";
     /** Linux VAAPI render node for AMD/Intel GPU encoding; empty = the first /dev/dri/renderD* there is. */
     static String vaapiDevice = "";
-    /** The link to OBS over obs-websocket (Obs): off until the player turns it on. */
-    static boolean obsEnabled;
-    static int obsPort = 4455;
-    /** Plain text in aurender.properties: a local-only password. Empty = read OBS's own websocket settings (Obs). */
-    static String obsPassword = "";
-    /** Every recording start and stop also starts and stops an OBS recording. */
-    static boolean obsDriveRecordings;
+    /** Recordings and replays get the game's sound (SoundCapture): four tracks, the mic one only with recordMic. */
+    static boolean recordSound = true;
+    static boolean recordMic = true;
     /** Render size; 0 = the game window's size. Set in the replay menu (presets or typed), kept in aurender.properties. */
     static int renderWidth, renderHeight;
 
@@ -210,7 +206,6 @@ public final class SubFrameMod implements ClientModInitializer {
             }
             RenderJob.tick();
             RenderServer.tick();
-            Obs.tick();
             Minecraft mc = Minecraft.getMinecraft();
             if (mc.effectRenderer != null && !(mc.effectRenderer instanceof DeterministicEffectRenderer)) {
                 if (mc.effectRenderer.getClass() == EffectRenderer.class) {
@@ -409,10 +404,12 @@ public final class SubFrameMod implements ClientModInitializer {
         rawEncoderArgs = System.getProperty("subframe.rawEncoderArgs", p.getProperty("rawEncoderArgs", rawEncoderArgs)).replace('~', ' ');
         encoderMode = p.getProperty("encoder", encoderMode);
         vaapiDevice = p.getProperty("vaapiDevice", vaapiDevice);
-        obsEnabled = bool(p, "obsEnabled", obsEnabled);
-        obsPort = integer(p, "obsPort", obsPort, 1, 65535);
-        obsPassword = p.getProperty("obsPassword", obsPassword);
-        obsDriveRecordings = bool(p, "obsDriveRecordings", obsDriveRecordings);
+        recordSound = bool(p, "recordSound", recordSound);
+        recordMic = bool(p, "recordMic", recordMic);
+        // the OBS link of step 3b is gone (Aurender records the sound itself); its settings go from the file too
+        for (String gone : new String[]{"obsEnabled", "obsPort", "obsPassword", "obsDriveRecordings"}) {
+            p.remove(gone);
+        }
         renderWidth = integer(p, "renderWidth", 0, 0, 7680) / 2 * 2;
         renderHeight = integer(p, "renderHeight", 0, 0, 4320) / 2 * 2;
         if (renderWidth < 16 || renderHeight < 16) {
@@ -450,10 +447,8 @@ public final class SubFrameMod implements ClientModInitializer {
         p.setProperty("ffmpegPath", ffmpegPath);
         p.setProperty("encoder", encoderMode);
         p.setProperty("vaapiDevice", vaapiDevice);
-        p.setProperty("obsEnabled", Boolean.toString(obsEnabled));
-        p.setProperty("obsPort", Integer.toString(obsPort));
-        p.setProperty("obsPassword", obsPassword);
-        p.setProperty("obsDriveRecordings", Boolean.toString(obsDriveRecordings));
+        p.setProperty("recordSound", Boolean.toString(recordSound));
+        p.setProperty("recordMic", Boolean.toString(recordMic));
         p.setProperty("renderWidth", Integer.toString(renderWidth));
         p.setProperty("renderHeight", Integer.toString(renderHeight));
         p.setProperty("encoderArgs", encoderArgs);
@@ -500,7 +495,6 @@ public final class SubFrameMod implements ClientModInitializer {
             case "replayBuffer":
                 replayBuffer = bool(given, key, replayBuffer);
                 applied = Boolean.toString(replayBuffer);
-                Obs.settingsChanged(); // OBS's replay buffer is started when Aurender's is turned on
                 break;
             case "replaySeconds":
                 replaySeconds = integer(given, key, replaySeconds, 1, Integer.MAX_VALUE);
@@ -538,22 +532,13 @@ public final class SubFrameMod implements ClientModInitializer {
                 asyncReadback = bool(given, key, asyncReadback);
                 applied = Boolean.toString(asyncReadback);
                 break;
-            case "obsEnabled":
-                obsEnabled = bool(given, key, obsEnabled);
-                applied = Boolean.toString(obsEnabled);
-                Obs.settingsChanged();
+            case "recordSound":
+                recordSound = bool(given, key, recordSound);
+                applied = Boolean.toString(recordSound);
                 break;
-            case "obsPort":
-                obsPort = integer(given, key, obsPort, 1, 65535);
-                applied = Integer.toString(obsPort);
-                break;
-            case "obsPassword":
-                obsPassword = given.getProperty(key);
-                applied = obsPassword;
-                break;
-            case "obsDriveRecordings":
-                obsDriveRecordings = bool(given, key, obsDriveRecordings);
-                applied = Boolean.toString(obsDriveRecordings);
+            case "recordMic":
+                recordMic = bool(given, key, recordMic);
+                applied = Boolean.toString(recordMic);
                 break;
             default:
                 throw new IllegalArgumentException("not a settings page setting: " + key);

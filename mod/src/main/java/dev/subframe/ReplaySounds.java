@@ -47,6 +47,11 @@ final class ReplaySounds {
         }
     }
 
+    /** SelfTest's sync check: a menu click at full volume, played right now (client thread). */
+    static void testClick() {
+        Minecraft.getMinecraft().getSoundHandler().playSound(new Ui(new ResourceLocation("random.click"), 1.0f, 1.0f));
+    }
+
     /** A sound heard the same everywhere (like a menu click), at our own volume. */
     private static final class Ui extends PositionedSound {
         Ui(ResourceLocation sound, float volume, float pitch) {

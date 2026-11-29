@@ -40,7 +40,8 @@ import java.util.zip.GZIPOutputStream;
  * client-only state per tick, the camera per frame, particles and so on) go to one shared {@link TakeStore}.
  * A recording (start key, auto-record, auto-split) or a replay (save-replay key) is a stretch of that stream: when
  * it is saved, the spooled packets (so the world is complete when it starts) and its stretch of the take are
- * written to one file in the background.
+ * written to one file in the background. The sound ({@link SoundCapture}) is recorded alongside the take stream, and
+ * each saved file gets its stretch of it as a sound file next to it.
  */
 final class Recorder {
     static final int MAGIC = 0x53465231; // "SFR1"
@@ -55,7 +56,7 @@ final class Recorder {
 
     static volatile Recorder active;
 
-    // one clock pair, so the clock time of any recorded instant is known (step 3b lines OBS's audio up with it)
+    // one clock pair, so the clock time of any recorded instant is known; the sound is stamped on the same t0
     private final long t0 = System.nanoTime();
     private final long wall0 = System.currentTimeMillis();
     private final long seed = new java.util.Random().nextLong();
@@ -65,6 +66,15 @@ final class Recorder {
     private final TakeStore store;
     private final WorldChanges worldChanges = new WorldChanges();
     private final List<Thread> assemblers = Collections.synchronizedList(new ArrayList<Thread>());
+    private final String stamp;
+    /** The sound being recorded while streaming (NONE when off or not possible). Changed only under this. */
+    private volatile SoundCapture sound = SoundCapture.NONE;
+    private boolean soundOn;
+    private int soundSeq;
+    /** When the stream last stopped with the sound still running (-1 = streaming, or no sound). Guarded by this. */
+    private long soundIdleSince = -1;
+    /** The sound outlives the stream this long, so an auto-split (stop, then start) keeps the same capture. */
+    private static final long SOUND_GRACE_NS = 10_000_000_000L;
 
     /** Take records go to the store: the replay buffer is on, or a recording runs. */
     private volatile boolean streaming;
@@ -103,8 +113,6 @@ final class Recorder {
         final boolean byPlayer;
         final long startT;
         final int startTick;
-        /** Its OBS recording, when OBS drives recordings (else null). */
-        Obs.Link obs;
         int frames, particles, gapsOver33, gapsOver100;
         long lastFrameNs, maxGapNs;
 
@@ -128,6 +136,7 @@ final class Recorder {
         this.spoolFile = spoolFile;
         this.spool = new RecordWriter(spoolFile);
         this.store = new TakeStore(dir, ".seg-" + stamp, SEGMENT_NS);
+        this.stamp = stamp;
     }
 
     /** A connection started: begin spooling packets. Nothing is saved until a recording or replay is. */
@@ -145,7 +154,6 @@ final class Recorder {
             Determinism.active = true;
             active = r;
             SubFrameMod.LOG.info("Aurender is listening (not recording). Press the start key to record.");
-            Obs.onJoin();
         } catch (Exception e) {
             SubFrameMod.LOG.error("Could not start the packet spool", e);
         }
@@ -166,8 +174,8 @@ final class Recorder {
                 r.stopCapture(r.now(), false, false);
             }
             r.streaming = false;
+            r.stopSound(); // after the recording's sound window is open, which keeps its part
         }
-        Obs.onLeave(); // after the recording's OBS stop, which is queued before it
         long deadline = System.currentTimeMillis() + 60000;
         List<Thread> running;
         synchronized (r.assemblers) {
@@ -276,8 +284,6 @@ final class Recorder {
                 // the recording's first frame needs the player where it is right now, not at the end of the tick
                 snapshot();
             }
-            // only once the recording surely runs: a failed start must not leave OBS recording with no owner
-            current.obs = Obs.startRecording(current.file);
             if (quiet) {
                 SubFrameMod.LOG.info("Recording started (auto-split): " + current.file.getName());
             } else {
@@ -309,18 +315,18 @@ final class Recorder {
             if (byKey) {
                 chat("Recording stopped. It was shorter than the minimum game time, so it was not saved.");
             }
-            Obs.stopRecording(t.obs, false);
             updateStream();
             return;
         }
-        Obs.stopRecording(t.obs, true);
         writeTakeLog(t, to);
-        TakeStore.Window w = store.open(recordingFrom(t, to), to);
+        long from = recordingFrom(t, to);
+        TakeStore.Window w = store.open(from, to);
+        SoundCapture.Window soundWindow = sound.open(from, to);
         updateStream();
         if (!quiet) {
             chat("Recording stopped. Saving " + t.file.getName() + "...");
         }
-        assemble(t.file, w, new Done() {
+        assemble(t.file, w, soundWindow, new Done() {
             public void saved(File f) {
                 if (quiet) {
                     SubFrameMod.LOG.info("Saved " + f.getName());
@@ -353,17 +359,13 @@ final class Recorder {
         long from = to - SubFrameMod.replaySeconds * 1_000_000_000L;
         File out = freshFile(Library.Kind.REPLAYS, "replay-");
         TakeStore.Window w = store.open(from, to);
+        SoundCapture.Window soundWindow = sound.open(from, to);
         SubFrameMod.LOG.info("Saving replay " + out.getName() + " (" + SubFrameMod.replaySeconds + " s)");
-        // OBS saves its replay buffer meanwhile; the sound waits for both, so it isn't in OBS's audio
-        final Obs.ReplaySave obs = Obs.saveReplayBuffer();
-        assemble(out, w, new Done() {
+        // the sound plays once the replay (and its sound file) is saved, so it is after the replay's end
+        assemble(out, w, soundWindow, new Done() {
             public void saved(File f) {
                 SubFrameMod.LOG.info("Saved replay " + f.getName());
-                if (obs == null || obs.finish(f)) {
-                    ReplaySounds.saved();
-                } else {
-                    ReplaySounds.failed();
-                }
+                ReplaySounds.saved();
             }
 
             public void failed(Exception e) {
@@ -384,14 +386,54 @@ final class Recorder {
         } else if (!want && streaming) {
             streaming = false;
             store.keepFrom(Long.MAX_VALUE);
+            synchronized (this) {
+                soundIdleSince = sound != SoundCapture.NONE ? now() : -1;
+            }
+        } else if (!streaming && soundIdleSince >= 0 && now() - soundIdleSince > SOUND_GRACE_NS) {
+            stopSound();
+        } else if (streaming && soundOn != SubFrameMod.recordSound) {
+            // Record sound switched on the settings page while streaming
+            if (soundOn) {
+                stopSound();
+            } else {
+                startSound();
+            }
         }
     }
 
     private void beginStream() {
         store.keepFrom(now());
         streaming = true;
+        startSound();
         header(true);
         snapshot();
+    }
+
+    /** The sound starts with the take stream (when Record sound is on), or goes on if it hasn't stopped yet. */
+    private synchronized void startSound() {
+        soundIdleSince = -1;
+        if (!SubFrameMod.recordSound && sound != SoundCapture.NONE) {
+            stopSound(); // switched off while it was still running after the last stream
+        }
+        soundOn = SubFrameMod.recordSound;
+        // closed: the disconnect (network thread) got here first, and nothing would stop a capture started now
+        if (!soundOn || sound != SoundCapture.NONE || closed) {
+            return;
+        }
+        sound = SoundCapture.start(t0, dir, ".sound-" + stamp + "-" + (++soundSeq), new SoundCapture.Problems() {
+            public void tell(String message) {
+                chat(message);
+            }
+        });
+    }
+
+    /** Ends the sound once what was recorded up to now is in; windows already open keep their part. */
+    private synchronized void stopSound() {
+        SoundCapture s = sound;
+        sound = SoundCapture.NONE;
+        soundOn = false;
+        soundIdleSince = -1;
+        s.stop(now());
     }
 
     /** The per-take header values go to the store whenever they change (and when the stream starts). */
@@ -482,24 +524,31 @@ final class Recorder {
 
     // ---- saving -------------------------------------------------------------------------------------------------
 
-    /** Writes the file on its own thread (the client never waits for the disk), then closes the window. */
-    private void assemble(final File out, final TakeStore.Window w, final Done done) {
+    /**
+     * Writes the file on its own thread (the client never waits for the disk), then its sound file (a failed sound
+     * never costs the recording), then closes the windows.
+     */
+    private void assemble(final File out, final TakeStore.Window w, final SoundCapture.Window soundWindow, final Done done) {
         Thread a = new Thread(new Runnable() {
             public void run() {
                 File part = new File(dir, "." + out.getName() + ".tmp");
                 try {
                     spool.flushAndWait();
-                    write(part, w);
+                    long[] frames = write(part, w);
                     if (!part.renameTo(out)) {
                         throw new IOException("could not move the finished file to " + out);
                     }
-                    done.saved(out);
+                    w.close();
+                    done.saved(out); // the recording is there; the replay sound plays after the window's end anyway
+                    // its time 0 is the file's first frame, so rendering needs no clock math
+                    soundWindow.save(frames[0], frames[1], out);
                 } catch (Exception e) {
                     SubFrameMod.LOG.error("Could not save " + out.getName(), e);
                     part.delete();
                     done.failed(e);
                 } finally {
                     w.close();
+                    soundWindow.close();
                     assemblers.remove(Thread.currentThread());
                 }
             }
@@ -511,12 +560,14 @@ final class Recorder {
     /**
      * One recording or replay file: the header (values as of the window's start, and the clock time of its first
      * frame), the spooled packets minus the old world's (see {@link WorldChanges}), then the window's take records
-     * from its first tick record on, so the file starts with a full player state.
+     * from its first tick record on, so the file starts with a full player state. Returns the clock times of its
+     * first and last frame.
      */
-    private void write(File out, TakeStore.Window w) throws IOException {
+    private long[] write(File out, TakeStore.Window w) throws IOException {
         final byte[][] header = {null};
         final int[] cut = {-1};
         final long[] firstFrameT = {-1};
+        final long[] lastFrameT = {-1};
         final int[] index = {0};
         w.read(new TakeStore.Visitor() {
             public boolean record(long t, byte[] rec) {
@@ -569,6 +620,9 @@ final class Recorder {
                     if (index[0]++ >= from && rec[0] != REC_HEADER) {
                         o.writeInt(rec.length);
                         o.write(rec);
+                        if (rec[0] == REC_FRAME) {
+                            lastFrameT[0] = readLong(rec, 1);
+                        }
                     }
                     return true;
                 }
@@ -577,6 +631,7 @@ final class Recorder {
             o.close();
         }
         SubFrameMod.LOG.info("Wrote " + out.getName() + (left > 0 ? "; " + left + " packets of the world before the last world change left out" : ""));
+        return new long[]{firstFrameT[0], lastFrameT[0]};
     }
 
     /**
@@ -659,6 +714,12 @@ final class Recorder {
 
     private long now() {
         return System.nanoTime() - t0;
+    }
+
+    /** The clock of this connection's recordings (ns, the frame times in its files), or -1 when not connected. */
+    static long clock() {
+        Recorder r = active;
+        return r == null ? -1 : r.now();
     }
 
     /**
@@ -987,6 +1048,7 @@ final class Recorder {
         }
         updateStream();
         if (!streaming) {
+            sound.keepFrom(now()); // still running for a moment after the stream (see SOUND_GRACE_NS): nothing to keep
             return;
         }
         header(false);
@@ -1001,6 +1063,7 @@ final class Recorder {
             keep = Math.min(keep, nowT - SubFrameMod.replaySeconds * 1_000_000_000L);
         }
         store.keepFrom(keep);
+        sound.keepFrom(keep);
         if (p == null) {
             return;
         }

@@ -38,6 +38,10 @@ final class SelfTest {
     private final long startedAt = System.currentTimeMillis();
     private final java.util.Set<String> rootBefore = rootNames();
     private boolean libraryChecked;
+    private int libraryCheckedAt;
+    /** Sync check (auto-record mode): clock times of the clicks played while recording, and the check's thread. */
+    private final java.util.List<Long> clicks = new java.util.ArrayList<Long>();
+    private Thread soundCheck;
 
     static boolean enabled() {
         return Boolean.getBoolean("subframe.selftest");
@@ -114,6 +118,9 @@ final class SelfTest {
                     }
                     if (!NOSTART) {
                         Recorder.startKey();
+                    } else {
+                        // the auto-recording is ~10 s, shorter than the usual minimum game time (not saved to the file)
+                        SubFrameMod.minGameSeconds = 0;
                     }
                     stage = Stage.RECORDING;
                     timer = 0;
@@ -125,6 +132,14 @@ final class SelfTest {
                 }
                 if (TWO_TAKES && timer == 140) {
                     Recorder.startKey();
+                }
+                if (NOSTART && !PVP && timer == 80) {
+                    // stand still for the clicks: no footsteps on the Minecraft track
+                    KeyBinding.setKeyBindState(mc.gameSettings.keyBindForward.getKeyCode(), false);
+                }
+                if (NOSTART && !PVP && (timer == 110 || timer == 140 || timer == 170) && Recorder.clock() >= 0) {
+                    clicks.add(Recorder.clock());
+                    ReplaySounds.testClick();
                 }
                 if (PVP) {
                     bot.onTick();
@@ -161,6 +176,10 @@ final class SelfTest {
                         return;
                     }
                     recorded = newest;
+                    final File rec = newest;
+                    soundCheck = new Thread(() -> SoundCheck.run(rec, new java.util.ArrayList<Long>(clicks)), "Aurender-SelfTest-Sound");
+                    soundCheck.setDaemon(true);
+                    soundCheck.start();
                     if (Integer.getInteger("subframe.replay.particles") != null) {
                         // a settings change made after recording: the replay must follow it
                         mc.gameSettings.particleSetting = Integer.getInteger("subframe.replay.particles");
@@ -200,12 +219,15 @@ final class SelfTest {
             case VIEWING:
                 break;
             case DONE:
-                if (!libraryChecked && timer > 20) {
+                // the sound check and the video's sound (added in the background after a render) first, a minute at most
+                boolean soundDone = (soundCheck == null || !soundCheck.isAlive()) && SoundMux.RUNNING.get() == 0;
+                if (!libraryChecked && timer > 20 && (soundDone || timer > 1200)) {
                     libraryChecked = true;
+                    libraryCheckedAt = timer;
                     checkLibrary();
                 }
                 SubFrameMod.LOG.info("[selftest] done, replay started=" + replayStarted);
-                if (timer > 40) {
+                if (libraryChecked && timer > libraryCheckedAt + 20) {
                     mc.shutdown();
                 }
                 break;
@@ -223,6 +245,18 @@ final class SelfTest {
                 inVideos &= v.getAbsoluteFile().getParentFile().equals(Library.videos(Library.Kind.RECORDINGS).getAbsoluteFile());
             }
             check("its video is in recordings/videos/", inVideos, videos.isEmpty() ? "no video for " + recorded.getName() : videos.toString());
+            if (SoundFiles.existing(recorded) != null) {
+                for (File v : videos) {
+                    if (v.isFile()) {
+                        try {
+                            SoundMux.Info i = SoundMux.probe(SubFrameMod.ffmpegPath, v);
+                            check("its video has the four sound tracks", i.audio == SoundFiles.TRACKS.length, i.audio + " " + i.audioTitles);
+                        } catch (Exception e) {
+                            check("its video has the four sound tracks", false, e.toString());
+                        }
+                    }
+                }
+            }
         }
         java.util.List<String> loose = new java.util.ArrayList<String>();
         for (String n : rootNames()) {
