@@ -168,7 +168,7 @@ final class Library {
 
     /**
      * The details under a selected list entry: "rec-20261129-105652.sfr  ·  1.2 MB  ·  12s  ·  saved 29 Nov 2026 10:57",
-     * then "  ·  OBS audio" when it has an OBS file.
+     * then "  ·  OBS audio" when it has an OBS file ("  ·  OBS audio missing" when the sidecar names one that is gone).
      */
     static String details(File file, Long seconds) {
         StringBuilder b = new StringBuilder(file.getName()).append("  \u00b7  ").append(ReplayManagerScreen.bytes(file.length()));
@@ -178,6 +178,8 @@ final class Library {
         b.append("  \u00b7  saved ").append(new SimpleDateFormat("d MMM yyyy HH:mm", Locale.ENGLISH).format(new Date(file.lastModified())));
         if (ObsFiles.obsFile(file) != null) {
             b.append("  \u00b7  OBS audio");
+        } else if (ObsFiles.missing(file)) {
+            b.append("  \u00b7  OBS audio missing");
         }
         return b.toString();
     }

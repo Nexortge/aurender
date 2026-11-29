@@ -246,6 +246,7 @@ final class RenderJob {
                     throw new java.io.IOException("could not move " + segments.get(0) + " to " + output);
                 }
             } else {
+                String streams = audioForJoin();
                 File list = new File(work, "list.txt");
                 Writer w = new OutputStreamWriter(new FileOutputStream(list), "UTF-8");
                 try {
@@ -256,7 +257,7 @@ final class RenderJob {
                     w.close();
                 }
                 ProcessBuilder pb = new ProcessBuilder(SubFrameMod.ffmpegPath, "-hide_banner", "-loglevel", "error", "-y",
-                        "-f", "concat", "-safe", "0", "-i", list.getAbsolutePath(), "-c", "copy", "-movflags", "+faststart",
+                        "-f", "concat", "-safe", "0", "-i", list.getAbsolutePath(), "-map", streams, "-c", "copy", "-movflags", "+faststart",
                         output.getAbsolutePath()).redirectErrorStream(true).redirectOutput(new File(work, "join.log"));
                 int code = pb.start().waitFor();
                 if (code != 0 || !output.isFile() || output.length() == 0) {
@@ -272,6 +273,49 @@ final class RenderJob {
             write("error", t.getMessage());
         }
         endGame();
+    }
+
+    /**
+     * The streams to join: every track ("0") when the clips' audio tracks line up (same count, rates and layouts),
+     * else the picture only ("0:v").
+     * Clips without OBS audio get silent tracks first when other clips have some, so the join keeps the sound.
+     */
+    private String audioForJoin() {
+        try {
+            List<ObsAudio.Info> infos = new ArrayList<ObsAudio.Info>();
+            ObsAudio.Info ref = null;
+            for (File s : segments) {
+                ObsAudio.Info i = ObsAudio.probe(SubFrameMod.ffmpegPath, s);
+                infos.add(i);
+                if (ref == null || i.audio > ref.audio) {
+                    ref = i;
+                }
+            }
+            if (ref == null || ref.audio == 0) {
+                return "0";
+            }
+            for (int n = 0; n < segments.size(); n++) {
+                int tracks = infos.get(n).audio;
+                if (tracks == 0 && ObsAudio.addSilence(SubFrameMod.ffmpegPath, segments.get(n), ref.audioFormats)) {
+                    tracks = ref.audio;
+                }
+                if (tracks != ref.audio) {
+                    SubFrameMod.LOG.warn("[job] clip " + (n + 1) + " has " + tracks + " audio track(s), others " + ref.audio
+                            + ": joining the picture only");
+                    return "0:v";
+                }
+                // joined without encoding again, so every clip's tracks must have the same sample rate and layout
+                if (infos.get(n).audio > 0 && !infos.get(n).audioFormats.equals(ref.audioFormats)) {
+                    SubFrameMod.LOG.warn("[job] clip " + (n + 1) + " has audio as " + infos.get(n).audioFormats + ", others "
+                            + ref.audioFormats + ": joining the picture only");
+                    return "0:v";
+                }
+            }
+            return "0";
+        } catch (Exception e) {
+            SubFrameMod.LOG.warn("[job] could not read the clips' audio tracks, joining the picture only: " + e);
+            return "0:v";
+        }
     }
 
     /** Where Replay puts the PNG frames of a render to this video name. */
