@@ -10,5 +10,7 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 public interface MinecraftAccessor {
     @Accessor("timer") Timer aurender$getTimer();
     @Accessor("timer") void aurender$setTimer(Timer timer);
+    @Accessor("leftClickCounter") int aurender$getLeftClickCounter();
+    @Accessor("leftClickCounter") void aurender$setLeftClickCounter(int ticks);
     @Invoker("resize") void aurender$resize(int width, int height);
 }

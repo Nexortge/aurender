@@ -6,7 +6,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Replay editor "hide the hand": no first-person hand in that render. */
+/** Hide switch "Hand" (settings page or a replay editor render): no first-person hand. */
 @Mixin(EntityRenderer.class)
 abstract class EntityRendererHandMixin {
     @Inject(method = "renderHand", at = @At("HEAD"), cancellable = true, require = 0)

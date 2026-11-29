@@ -10,6 +10,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(GuiIngame.class)
 abstract class GuiIngameMixin {
+    /** First, before a hide switch may cancel the HUD: what the self-test notes about this HUD draw starts afresh. */
+    @Inject(method = "renderGameOverlay", at = @At("HEAD"))
+    private void aurender$hudStarted(float partialTick, CallbackInfo ci) {
+        dev.aurender.LiveLook.hudStarted();
+    }
+
     @Inject(method = "renderGameOverlay", at = @At("RETURN"))
     private void aurender$indicator(float partialTick, CallbackInfo ci) {
         AurenderMod.renderIndicator();
@@ -28,7 +34,7 @@ abstract class GuiIngameMixin {
         }
     }
 
-    /** Replay editor "hide the HUD": nothing of the in-game overlay in that render (the hand stays). */
+    /** Hide switch "HUD" (settings page or a replay editor render): nothing of the in-game overlay (the hand stays). */
     @Inject(method = "renderGameOverlay", at = @At("HEAD"), cancellable = true, require = 0)
     private void aurender$hideHud(CallbackInfo ci) {
         if (AurenderMod.lookHides("hud")) {
@@ -36,7 +42,7 @@ abstract class GuiIngameMixin {
         }
     }
 
-    /** Replay editor "hide the scoreboard" (luka's Scoreboard module is switched off for that render too). */
+    /** Hide switch "Scoreboard" (in a replay editor render luka's Scoreboard module is switched off too). */
     @Inject(method = "renderScoreboard", at = @At("HEAD"), cancellable = true, require = 0)
     private void aurender$hideScoreboard(CallbackInfo ci) {
         if (AurenderMod.lookHides("scoreboard")) {

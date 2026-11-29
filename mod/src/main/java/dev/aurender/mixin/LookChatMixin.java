@@ -7,7 +7,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Replay editor "hide chat". Priority 500: before luka's chat features. */
+/** Hide switch "Chat" (settings page or a replay editor render). Priority 500: before luka's chat features. */
 @Mixin(value = GuiNewChat.class, priority = 500)
 abstract class LookChatMixin {
     @Inject(method = "drawChat", at = @At("HEAD"), cancellable = true, require = 0)

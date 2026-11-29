@@ -46,6 +46,13 @@ final class FrameDiff {
         int fps;
         /** A screen counted as open while the world and hand were drawn (mods hide item-use poses and blur then). */
         boolean screenWhileDrawing;
+        /** Live look 2: the player drawn sneaking, the hotbar slot, the Tab list drawn, the crosshair target. */
+        boolean sneak, tab;
+        int slot;
+        String target = "";
+        /** The item the hand shows and how far it is raised (it dips on a hotbar switch). */
+        String handItem = "";
+        float equip;
 
         void write(DataOutput o) throws IOException {
             o.writeInt(view);
@@ -55,6 +62,12 @@ final class FrameDiff {
             o.writeUTF(useItem);
             o.writeInt(fps);
             o.writeBoolean(screenWhileDrawing);
+            o.writeBoolean(sneak);
+            o.writeBoolean(tab);
+            o.writeInt(slot);
+            o.writeUTF(target);
+            o.writeUTF(handItem);
+            o.writeFloat(equip);
         }
 
         static Truth read(DataInput in) throws IOException {
@@ -66,13 +79,19 @@ final class FrameDiff {
             t.useItem = in.readUTF();
             t.fps = in.readInt();
             t.screenWhileDrawing = in.readBoolean();
+            t.sneak = in.readBoolean();
+            t.tab = in.readBoolean();
+            t.slot = in.readInt();
+            t.target = in.readUTF();
+            t.handItem = in.readUTF();
+            t.equip = in.readFloat();
             return t;
         }
 
         @Override
         public String toString() {
-            return String.format(Locale.ROOT, "view %d, fov %.2f/%.2f, use %d %s, fps %d, screen while drawing %b", view, worldFov, handFov,
-                    useCount, useItem, fps, screenWhileDrawing);
+            return String.format(Locale.ROOT, "view %d, fov %.2f/%.2f, use %d %s, fps %d, screen while drawing %b, sneak %b, slot %d, tab %b, %s, hand %s %.2f",
+                    view, worldFov, handFov, useCount, useItem, fps, screenWhileDrawing, sneak, slot, tab, target, handItem, equip);
         }
     }
 
@@ -197,8 +216,18 @@ final class FrameDiff {
         feature(out, seconds, "item use", live.useCount == replay.useCount && live.useItem.equals(replay.useItem),
                 live.useCount + " " + live.useItem, replay.useCount + " " + replay.useItem);
         feature(out, seconds, "FPS counter", live.fps == replay.fps, live.fps, replay.fps);
-        feature(out, seconds, "menu open while drawing", live.screenWhileDrawing == replay.screenWhileDrawing,
+        // a screen the player had open live (inventory, chest) is drawn over the replay without being open: screens
+        // are live look 3's; the other way round (the replay drew with a screen open that live had not) is a fault
+        feature(out, seconds, "menu open while drawing", live.screenWhileDrawing || !replay.screenWhileDrawing,
                 live.screenWhileDrawing, replay.screenWhileDrawing);
+        feature(out, seconds, "player's screen open while drawing (live look 3)", !live.screenWhileDrawing || replay.screenWhileDrawing,
+                live.screenWhileDrawing, replay.screenWhileDrawing);
+        feature(out, seconds, "sneak", live.sneak == replay.sneak, live.sneak, replay.sneak);
+        feature(out, seconds, "held slot", live.slot == replay.slot, live.slot, replay.slot);
+        feature(out, seconds, "Tab list", live.tab == replay.tab, live.tab, replay.tab);
+        feature(out, seconds, "crosshair target", live.target.equals(replay.target), live.target, replay.target);
+        feature(out, seconds, "hand item", live.handItem.equals(replay.handItem) && Math.abs(live.equip - replay.equip) < 0.02f,
+                String.format(Locale.ROOT, "%s %.2f", live.handItem, live.equip), String.format(Locale.ROOT, "%s %.2f", replay.handItem, replay.equip));
         return out.toString();
     }
 

@@ -60,6 +60,10 @@ public final class AurenderMod implements ClientModInitializer {
     static boolean showIndicator = true;
     /** Chests and other containers the recorded player opened are drawn over the replay picture (and so in renders). */
     static boolean showContainers = true;
+    /** The hide switches (settings page, Hide tab): parts of the screen left out of the viewer and of videos. */
+    static boolean hideHud, hideHand, hideCrosshair, hideChat, hideScoreboard, hideNametags, hideTabList;
+    /** Setting name to hide switch, in page order. */
+    static final String[] HIDE_SETTINGS = {"hideHud", "hideHand", "hideCrosshair", "hideChat", "hideScoreboard", "hideNametags", "hideTabList"};
     static boolean captureLive = Boolean.getBoolean("aurender.diff");
     /** captureLive: a live frame is saved for the diff test this often (ms). */
     static int liveEveryMs = 100;
@@ -295,8 +299,40 @@ public final class AurenderMod implements ClientModInitializer {
         return CrosshairOverlay.shouldCancelVanilla() || lookHides("crosshair");
     }
 
-    /** A replay editor render hides this (hud, hand, crosshair, chat, scoreboard, nametags): RenderLook, render jobs only. */
+    /**
+     * The replay being drawn (viewer or render) leaves this out (hud, hand, crosshair, chat, scoreboard, nametags,
+     * tablist): by the hide switches on the settings page, or a replay editor render's own (RenderLook). Never in the
+     * self-test's diff, which measures the replay with everything drawn.
+     */
     public static boolean lookHides(String what) {
+        Replay r = Replay.active;
+        if (r == null || r.isDiff()) {
+            return false;
+        }
+        switch (what) {
+            case "hud":
+                if (hideHud) return true;
+                break;
+            case "hand":
+                if (hideHand) return true;
+                break;
+            case "crosshair":
+                if (hideCrosshair) return true;
+                break;
+            case "chat":
+                if (hideChat) return true;
+                break;
+            case "scoreboard":
+                if (hideScoreboard) return true;
+                break;
+            case "nametags":
+                if (hideNametags) return true;
+                break;
+            case "tablist":
+                return hideTabList;
+            default:
+                return false;
+        }
         if (!RenderJob.active()) {
             return false;
         }
@@ -404,6 +440,9 @@ public final class AurenderMod implements ClientModInitializer {
         hevcLossless = bool(p, "hevcLossless", hevcLossless);
         showIndicator = bool(p, "showIndicator", showIndicator);
         showContainers = bool(p, "showContainers", showContainers);
+        for (String h : HIDE_SETTINGS) {
+            setHide(h, bool(p, h, hide(h)));
+        }
         disableVignette = bool(p, "disableVignette", disableVignette);
         captureLive = bool(p, "captureLive", captureLive) || Boolean.getBoolean("aurender.diff");
         ffmpegPath = p.getProperty("ffmpegPath", ffmpegPath);
@@ -449,6 +488,9 @@ public final class AurenderMod implements ClientModInitializer {
         p.setProperty("hevcLossless", Boolean.toString(hevcLossless));
         p.setProperty("showIndicator", Boolean.toString(showIndicator));
         p.setProperty("showContainers", Boolean.toString(showContainers));
+        for (String h : HIDE_SETTINGS) {
+            p.setProperty(h, Boolean.toString(hide(h)));
+        }
         p.setProperty("disableVignette", Boolean.toString(disableVignette));
         p.setProperty("captureLive", Boolean.toString(captureLive));
         p.setProperty("ffmpegPath", ffmpegPath);
@@ -547,6 +589,16 @@ public final class AurenderMod implements ClientModInitializer {
                 recordMic = bool(given, key, recordMic);
                 applied = Boolean.toString(recordMic);
                 break;
+            case "hideHud":
+            case "hideHand":
+            case "hideCrosshair":
+            case "hideChat":
+            case "hideScoreboard":
+            case "hideNametags":
+            case "hideTabList":
+                setHide(key, bool(given, key, hide(key)));
+                applied = Boolean.toString(hide(key));
+                break;
             default:
                 throw new IllegalArgumentException("not a settings page setting: " + key);
         }
@@ -569,6 +621,33 @@ public final class AurenderMod implements ClientModInitializer {
             LOG.warn("Could not write " + file, e);
         }
         return applied;
+    }
+
+    /** A hide switch by its setting name. */
+    static boolean hide(String key) {
+        switch (key) {
+            case "hideHud": return hideHud;
+            case "hideHand": return hideHand;
+            case "hideCrosshair": return hideCrosshair;
+            case "hideChat": return hideChat;
+            case "hideScoreboard": return hideScoreboard;
+            case "hideNametags": return hideNametags;
+            case "hideTabList": return hideTabList;
+            default: throw new IllegalArgumentException(key);
+        }
+    }
+
+    private static void setHide(String key, boolean on) {
+        switch (key) {
+            case "hideHud": hideHud = on; break;
+            case "hideHand": hideHand = on; break;
+            case "hideCrosshair": hideCrosshair = on; break;
+            case "hideChat": hideChat = on; break;
+            case "hideScoreboard": hideScoreboard = on; break;
+            case "hideNametags": hideNametags = on; break;
+            case "hideTabList": hideTabList = on; break;
+            default: throw new IllegalArgumentException(key);
+        }
     }
 
     private static boolean bool(Properties p, String key, boolean fallback) {

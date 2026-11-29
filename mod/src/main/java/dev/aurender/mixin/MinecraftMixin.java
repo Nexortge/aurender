@@ -55,6 +55,23 @@ abstract class MinecraftMixin {
         AurenderMod.onRenderEnd(timer.renderPartialTicks);
     }
 
+    /** A replayed tick's input handling opens no screen (live look 2's sandbox; the recording's screens come from its packets). */
+    @Inject(method = "displayGuiScreen", at = @At("HEAD"), cancellable = true)
+    private void aurender$noScreenFromReplayedInput(net.minecraft.client.gui.GuiScreen screen, CallbackInfo ci) {
+        if (dev.aurender.Inputs.refuseScreen(screen)) {
+            ci.cancel();
+        }
+    }
+
+    /** While a replayed frame draws: singleplayer or not as it was live (the Tab list shows by it). */
+    @Inject(method = "isIntegratedServerRunning", at = @At("HEAD"), cancellable = true)
+    private void aurender$recordedSingleplayer(CallbackInfoReturnable<Boolean> cir) {
+        int sp = dev.aurender.Inputs.singleplayer();
+        if (sp >= 0) {
+            cir.setReturnValue(sp == 1);
+        }
+    }
+
     @Inject(method = "loadWorld(Lnet/minecraft/client/multiplayer/WorldClient;)V", at = @At("HEAD"))
     private void aurender$worldLoaded(WorldClient world, CallbackInfo ci) {
         if (world != null) {

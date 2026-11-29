@@ -29,7 +29,7 @@ import java.io.File;
  * goes through {@link AurenderMod#applySetting}, which applies it and saves it to the file. OneConfig's own
  * aurender.json is only a mirror, except for the keys, which the properties file never held.
  * <p>
- * The page has three tabs: Settings, Recordings and Replays. Each list tab is one card ({@link LibraryList}, the only
+ * The page has four tabs: Settings, Hide (the hide switches), Recordings and Replays. Each list tab is one card ({@link LibraryList}, the only
  * Kotlin in Aurender) read from the Library whenever the OneConfig menu opens; double-clicking an entry opens the
  * replay manager on it.
  */
@@ -37,6 +37,8 @@ public final class AurenderConfig extends Config {
     /** The page's tabs are its categories: Settings, then one per Library kind. */
     private static final String SETTINGS = "Settings";
     private static final String RECORDING = "Recording", REPLAYS = "Replays", SOUND = "Sound", KEYS = "Keys", ADVANCED = "Advanced";
+    /** The hide switches' tab: parts of the screen left out of the viewer and of videos. */
+    private static final String HIDE = "Hide", HIDE_WHERE = "In the viewer and videos";
     /** No upper limit (the player's wish): the largest whole number the field can hold. */
     private static final float NO_MAX = Integer.MAX_VALUE;
 
@@ -136,6 +138,29 @@ public final class AurenderConfig extends Config {
             description = "Read frames back from the GPU in the background (faster). Turn off if videos show glitches.")
     public static boolean asyncReadback = true;
 
+    // ---- Hide (AurenderMod.lookHides) ------------------------------------------------------------------------------
+
+    @Switch(title = "HUD", category = HIDE, subcategory = HIDE_WHERE)
+    public static boolean hideHud = false;
+
+    @Switch(title = "Hand", category = HIDE, subcategory = HIDE_WHERE)
+    public static boolean hideHand = false;
+
+    @Switch(title = "Crosshair", category = HIDE, subcategory = HIDE_WHERE)
+    public static boolean hideCrosshair = false;
+
+    @Switch(title = "Chat", category = HIDE, subcategory = HIDE_WHERE)
+    public static boolean hideChat = false;
+
+    @Switch(title = "Scoreboard", category = HIDE, subcategory = HIDE_WHERE)
+    public static boolean hideScoreboard = false;
+
+    @Switch(title = "Nametags", category = HIDE, subcategory = HIDE_WHERE)
+    public static boolean hideNametags = false;
+
+    @Switch(title = "Tab list", category = HIDE, subcategory = HIDE_WHERE)
+    public static boolean hideTabList = false;
+
     // ---------------------------------------------------------------------------------------------------------------
 
     private static AurenderConfig instance;
@@ -162,6 +187,9 @@ public final class AurenderConfig extends Config {
         saveOnChange("vaapiDevice");
         saveOnChange("warmupFrames");
         saveOnChange("asyncReadback");
+        for (String h : AurenderMod.HIDE_SETTINGS) {
+            saveOnChange(h);
+        }
         EventManager.register(ScreenOpenEvent.class, (ScreenOpenEvent e) -> onScreenOpen(e.getScreen()));
     }
 
@@ -195,6 +223,13 @@ public final class AurenderConfig extends Config {
             case "vaapiDevice": return vaapiDevice;
             case "warmupFrames": return warmupFrames;
             case "asyncReadback": return asyncReadback;
+            case "hideHud": return hideHud;
+            case "hideHand": return hideHand;
+            case "hideCrosshair": return hideCrosshair;
+            case "hideChat": return hideChat;
+            case "hideScoreboard": return hideScoreboard;
+            case "hideNametags": return hideNametags;
+            case "hideTabList": return hideTabList;
             default: throw new IllegalArgumentException(option);
         }
     }
@@ -219,6 +254,13 @@ public final class AurenderConfig extends Config {
         vaapiDevice = AurenderMod.vaapiDevice;
         warmupFrames = AurenderMod.warmupFrames;
         asyncReadback = AurenderMod.asyncReadback;
+        hideHud = AurenderMod.hideHud;
+        hideHand = AurenderMod.hideHand;
+        hideCrosshair = AurenderMod.hideCrosshair;
+        hideChat = AurenderMod.hideChat;
+        hideScoreboard = AurenderMod.hideScoreboard;
+        hideNametags = AurenderMod.hideNametags;
+        hideTabList = AurenderMod.hideTabList;
 
         recordings.build(tree);
         replays.build(tree);

@@ -24,10 +24,15 @@ public final class LiveLook {
     /** Whether a screen counted as open when the world and hand were last drawn. */
     private static boolean screenWhileDrawing;
     /**
-     * The self-test's "before" diff: the replay draws as before live look 1 (no recorded view, FOV or FPS counter, the
-     * viewer's screen stays open while drawing, the item-in-use count set the old way). Recording is not affected.
+     * The self-test's "before" diff: the replay runs as before live look 2 (no recorded inputs, no input handling in
+     * the replayed tick, the hotbar slot and movement input set after the tick). Recording is not affected.
      */
     static boolean oldBehaviour;
+    /**
+     * The Tab list was drawn in the last HUD draw, so it is on the screen: HUD caches (Polydium) skip the HUD on most
+     * frames and show the last one again.
+     */
+    private static boolean tabDrawn;
 
     private LiveLook() {
     }
@@ -35,7 +40,7 @@ public final class LiveLook {
     /** The look the replay is showing now, or null when no replay is drawn (or it recorded none). */
     private static LookTrack.Look replayed() {
         Replay r = Replay.active;
-        return r == null || oldBehaviour ? null : r.shownLook();
+        return r == null ? null : r.shownLook();
     }
 
     /** At the return of EntityRenderer#getFOVModifier, after every mod's change: the final FOV (the recorded one in a replay). */
@@ -61,12 +66,16 @@ public final class LiveLook {
         return l == null ? -1 : l.fps;
     }
 
-    /** Right before the world is drawn (viewer and renders): the recorded view, and the viewer's screen put aside. */
+    /**
+     * Right before the world is drawn (viewer and renders): the recorded view, the viewer's screen put aside, and the
+     * recorded inputs for everything the world, the hand and the HUD read (until the viewer's screen draws).
+     */
     public static void beforeWorld() {
         Replay r = Replay.active;
-        if (r == null || oldBehaviour) {
+        if (r == null) {
             return;
         }
+        Inputs.beginDraw(r.shownInput());
         Minecraft mc = Minecraft.getMinecraft();
         LookTrack.Look l = r.shownLook();
         if (l != null) {
@@ -88,6 +97,7 @@ public final class LiveLook {
 
     /** Right before the game checks for a screen to draw over the frame: the viewer's screen is back. */
     public static void beforeScreen() {
+        Inputs.endDraw();
         if (hidden != null) {
             Minecraft.getMinecraft().currentScreen = hidden;
             hidden = null;
@@ -100,6 +110,7 @@ public final class LiveLook {
      * skipped drawing it, it is drawn here, the way the game would have.
      */
     public static void afterDraw(float partialTicks) {
+        Inputs.endDraw();
         LiveCapture.frameFinished();
         GuiScreen screen = hidden;
         if (screen == null) {
@@ -120,6 +131,16 @@ public final class LiveLook {
         } catch (Throwable t) {
             AurenderMod.problem("drawing the viewer screen", t);
         }
+    }
+
+    /** The HUD is drawn afresh (not taken from a HUD cache). */
+    public static void hudStarted() {
+        tabDrawn = false;
+    }
+
+    /** From the Tab list's own drawing. */
+    public static void tabListDrawn() {
+        tabDrawn = true;
     }
 
     /** The replay ended: the next one applies its view from scratch. */
@@ -155,6 +176,17 @@ public final class LiveLook {
         }
         t.fps = Minecraft.getDebugFPS();
         t.screenWhileDrawing = screenWhileDrawing;
+        if (p != null) {
+            t.sneak = p.isSneaking();
+            t.slot = p.inventory.currentItem;
+        }
+        t.tab = tabDrawn;
+        t.target = Inputs.targetNow();
+        dev.aurender.mixin.ItemRendererAccessor hand = (dev.aurender.mixin.ItemRendererAccessor) mc.getItemRenderer();
+        ItemStack shown = hand.aurender$getItemToRender();
+        Object shownName = shown == null ? null : net.minecraft.item.Item.itemRegistry.getNameForObject(shown.getItem());
+        t.handItem = shown == null ? "none" : shownName == null ? "?" : shownName.toString();
+        t.equip = hand.aurender$getEquippedProgress();
         return t;
     }
 }

@@ -24,7 +24,11 @@
     "LookOptionsMixin",
     "EntityRendererLookMixin",
     "EntityPlayerAccessor",
-    "DynamicFpsNoticeMixin"
+    "DynamicFpsNoticeMixin",
+    "KeyBindingAccessor",
+    "KeyBindingMixin",
+    "GuiPlayerTabOverlayMixin",
+    "ItemRendererAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

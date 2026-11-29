@@ -14,7 +14,8 @@
     ]
   },
   "mixins": [
-    "aurender.mixins.json"
+    "aurender.mixins.json",
+    "aurender.lwjgl.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.14.21",

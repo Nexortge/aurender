@@ -31,7 +31,7 @@ final class SelfTest {
     /** The scripted live-look session (-Daurender.livelook=true), or null. */
     private final LiveLookScript script = LiveLookScript.enabled() ? new LiveLookScript() : null;
     private boolean scriptReported;
-    /** The script's diff with the replay drawing as before live look 1, for the before/after numbers. */
+    /** The script's diff with the replay running as before live look 2, for the before/after numbers. */
     private FrameDiff.Result beforeDiff;
 
     private final Minecraft mc = Minecraft.getMinecraft();
@@ -235,7 +235,7 @@ final class SelfTest {
                     if (VIEWER) {
                         Replay.startPreview(newest);
                     } else if (AurenderMod.captureLive) {
-                        // the script diffs twice: first as the replay drew before live look 1, then as it draws now
+                        // the script diffs twice: first as the replay ran before live look 2, then as it draws now
                         LiveLook.oldBehaviour = script != null;
                         Replay.startDiff(newest);
                     } else {

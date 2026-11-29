@@ -58,6 +58,17 @@ final class PlayerState {
      * while the server's new stack comes a ping later. -1 = empty hand, -2 = not saved (older clips).
      */
     int heldCount = -2;
+    /** The held item's damage as the client had it: it wears a bow down itself when the arrow goes (-1 = empty hand). */
+    int heldDamage = -1;
+
+    /**
+     * The movement input as the tick left it (live look 2): the player is drawn sneaking from it (crouch, camera dip),
+     * and it is the recorded one whatever the viewer holds. Also the game's left-click wait, which decides whether
+     * holding attack hits a block in the next tick (OverflowAnimations' hit while using an item).
+     */
+    float moveStrafe, moveForward;
+    boolean jumpInput, sneakInput;
+    int leftClickCounter;
 
     static PlayerState capture(EntityPlayerSP p) {
         PlayerState s = new PlayerState();
@@ -96,6 +107,14 @@ final class PlayerState {
         s.pchaseX = p.prevChasingPosX; s.pchaseY = p.prevChasingPosY; s.pchaseZ = p.prevChasingPosZ;
         net.minecraft.item.ItemStack held = p.inventory.getCurrentItem();
         s.heldCount = held == null ? -1 : held.stackSize;
+        s.heldDamage = held == null ? -1 : held.getItemDamage();
+        if (p.movementInput != null) {
+            s.moveStrafe = p.movementInput.moveStrafe;
+            s.moveForward = p.movementInput.moveForward;
+            s.jumpInput = p.movementInput.jump;
+            s.sneakInput = p.movementInput.sneak;
+        }
+        s.leftClickCounter = ((dev.aurender.mixin.MinecraftAccessor) Minecraft.getMinecraft()).aurender$getLeftClickCounter();
         return s;
     }
 
@@ -131,9 +150,7 @@ final class PlayerState {
         // written directly: setItemInUse does nothing when the stack is the one already in use, so the count (the bow's
         // pull, how far the eating is) would stay where the first tick of the use left it
         net.minecraft.item.ItemStack held = useCount > 0 ? p.getHeldItem() : null;
-        if (held != null && LiveLook.oldBehaviour) {
-            p.setItemInUse(held, useCount);
-        } else if (held != null) {
+        if (held != null) {
             ((EntityPlayerAccessor) p).aurender$setItemInUse(held);
             ((EntityPlayerAccessor) p).aurender$setItemInUseCount(useCount);
         } else {
@@ -146,6 +163,24 @@ final class PlayerState {
             p.chasingPosX = chaseX; p.chasingPosY = chaseY; p.chasingPosZ = chaseZ;
             p.prevChasingPosX = pchaseX; p.prevChasingPosY = pchaseY; p.prevChasingPosZ = pchaseZ;
         }
+        applyHeldCount(p);
+        if (!LiveLook.oldBehaviour) {
+            if (p.movementInput != null) {
+                p.movementInput.moveStrafe = moveStrafe;
+                p.movementInput.moveForward = moveForward;
+                p.movementInput.jump = jumpInput;
+                p.movementInput.sneak = sneakInput;
+            }
+            ((dev.aurender.mixin.MinecraftAccessor) Minecraft.getMinecraft()).aurender$setLeftClickCounter(leftClickCounter);
+        }
+    }
+
+    /**
+     * Before the tick that ends in this state: the slot and held count, as the live tick had them when it updated the
+     * hand (ItemRenderer), so a hotbar switch shows on the same tick as live and not one later.
+     */
+    void applyHotbar(EntityPlayerSP p) {
+        p.inventory.currentItem = slot;
         applyHeldCount(p);
     }
 
@@ -165,8 +200,14 @@ final class PlayerState {
         if (heldCount == -1) {
             // the last one was used up: the live client emptied the slot at once
             p.inventory.mainInventory[p.inventory.currentItem] = null;
+            return;
         } else if (heldCount < held.stackSize) {
             held.stackSize = heldCount;
+        }
+        // the live client wore the item down itself (a bow on release, a sword on a hit): on the same stack, so the
+        // server's worn stack a ping later matches what is held and the hand does not dip as if another item was picked
+        if (heldDamage > held.getItemDamage() && held.isItemStackDamageable() && !LiveLook.oldBehaviour) {
+            held.setItemDamage(heldDamage);
         }
     }
 
@@ -192,6 +233,10 @@ final class PlayerState {
         o.writeDouble(chaseX); o.writeDouble(chaseY); o.writeDouble(chaseZ);
         o.writeDouble(pchaseX); o.writeDouble(pchaseY); o.writeDouble(pchaseZ);
         o.writeInt(heldCount);
+        o.writeFloat(moveStrafe); o.writeFloat(moveForward);
+        o.writeBoolean(jumpInput); o.writeBoolean(sneakInput);
+        o.writeInt(leftClickCounter);
+        o.writeInt(heldDamage);
     }
 
     static PlayerState read(DataInputStream i) throws IOException {
@@ -222,6 +267,10 @@ final class PlayerState {
         if (i.available() >= 4) {
             s.heldCount = i.readInt();
         }
+        s.moveStrafe = i.readFloat(); s.moveForward = i.readFloat();
+        s.jumpInput = i.readBoolean(); s.sneakInput = i.readBoolean();
+        s.leftClickCounter = i.readInt();
+        s.heldDamage = i.readInt();
         return s;
     }
 }

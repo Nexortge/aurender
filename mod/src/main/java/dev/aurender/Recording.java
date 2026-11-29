@@ -26,6 +26,8 @@ final class Recording {
     UUID playerId;
     /** The F5 view, final FOV and FPS counter as they changed live. */
     final LookTrack look = new LookTrack();
+    /** What was held and what the crosshair was on, as it changed live and after every tick. */
+    final InputTrack inputs = new InputTrack();
     int renderDistance;
     boolean viewBobbing;
     /** Client ticks completed when the world first existed; replay world ticks start counting here. */
@@ -99,6 +101,7 @@ final class Recording {
         }
         r.computeApplied();
         r.look.finish();
+        r.inputs.finish();
         if (r.frameCount < 2) {
             throw new IOException("Recording has no rendered frames");
         }
@@ -186,6 +189,9 @@ final class Recording {
                         look.add(t, new LookTrack.Look(d.readByte(), d.readFloat(), d.readFloat(), d.readInt()));
                         break;
                     }
+                    case Recorder.REC_INPUT:
+                        inputs.add(InputTrack.Sample.read(d));
+                        break;
                     case Recorder.REC_JOIN:
                         joinTick = d.readInt();
                         break;

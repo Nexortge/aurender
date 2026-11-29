@@ -45,10 +45,13 @@ import java.util.zip.GZIPOutputStream;
  */
 final class Recorder {
     static final int MAGIC = 0x41555231; // "AUR1"
-    /** 18: the look (F5 view, final FOV, FPS counter) as it changes (REC_LOOK); no FOV in the header. Older files do not load. */
-    static final int VERSION = 18;
+    /**
+     * 19: the inputs (keys, mouse buttons, crosshair target, focus) as they change and after every tick (REC_INPUT), and
+     * the movement input and left-click wait in the player state. Older files do not load.
+     */
+    static final int VERSION = 19;
     static final int REC_PACKET = 1, REC_TICK = 2, REC_FRAME = 3, REC_JOIN = 4, REC_TICKSTART = 5, REC_PARTICLE = 6, REC_EMITTER = 7,
-            REC_LOOK = 8;
+            REC_LOOK = 8, REC_INPUT = 9;
     /** Only in the take store, never in a file: the header values (player, render distance, view bobbing). */
     private static final int REC_HEADER = 100;
     private static final long SEGMENT_NS = 5_000_000_000L;
@@ -205,8 +208,20 @@ final class Recorder {
         return r != null && r.current != null;
     }
 
+    /** The keys do nothing while a replay is shown or rendered (a chat line would end up in the video). */
+    private static boolean replaying(String key) {
+        if (Replay.active == null) {
+            return false;
+        }
+        AurenderMod.LOG.info(key + " key: the viewer or a render is running, ignored");
+        return true;
+    }
+
     /** Start key. */
     static void startKey() {
+        if (replaying("Start")) {
+            return;
+        }
         Recorder r = active;
         Minecraft mc = Minecraft.getMinecraft();
         if (r == null || mc.theWorld == null || mc.thePlayer == null) {
@@ -220,6 +235,9 @@ final class Recorder {
 
     /** Stop key. */
     static void stopKey() {
+        if (replaying("Stop")) {
+            return;
+        }
         Recorder r = active;
         if (r == null || r.current == null) {
             chat("Not recording.");
@@ -230,6 +248,9 @@ final class Recorder {
 
     /** Save-replay key: the last replay length of play becomes a replay. A sound says how it went; no chat. */
     static void saveReplayKey() {
+        if (replaying("Save replay")) {
+            return;
+        }
         Recorder r = active;
         Minecraft mc = Minecraft.getMinecraft();
         if (r == null || !AurenderMod.replayBuffer || !r.streaming || mc.theWorld == null) {
@@ -481,6 +502,9 @@ final class Recorder {
                 }
             });
             lookKeyframe();
+            // taken now, between ticks: not tick n's own sample (that one was written at its end, or not at all)
+            keyboardScanT = now();
+            emitInput(inputChanges.always(keyboardScanT, n, inputSampler.sample(Minecraft.getMinecraft(), true)));
         }
     }
 
@@ -497,6 +521,21 @@ final class Recorder {
                 d.writeFloat(s.look.worldFov);
                 d.writeFloat(s.look.handFov);
                 d.writeInt(s.look.fps);
+            }
+        });
+    }
+
+    /** What is held and targeted, per live frame when it changes and after every tick (InputTrack). */
+    private final InputTrack.Changes inputChanges = new InputTrack.Changes();
+    private final Inputs.Sampler inputSampler = new Inputs.Sampler();
+    /** When the whole keyboard was last read (it is the costly part, so at most every 2 ms). */
+    private long keyboardScanT = Long.MIN_VALUE / 2;
+
+    private void emitInput(final InputTrack.Sample s) {
+        // a frame's change may go when the disk is far behind (the tick's own sample puts it right); a tick's never does
+        emit(REC_INPUT, !s.tickEnd, new Body() {
+            public void write(DataOutputStream d) throws IOException {
+                s.write(d);
             }
         });
     }
@@ -1115,6 +1154,8 @@ final class Recorder {
             }
         });
         lookKeyframe();
+        keyboardScanT = now();
+        emitInput(inputChanges.tickEnd(keyboardScanT, n, inputSampler.sample(mc, true)));
     }
 
     /** End of a rendered frame: the camera angles are applied by the mouse during the frame, so read them now. */
@@ -1161,6 +1202,14 @@ final class Recorder {
         });
         for (LookTrack.Sample s : lookChanges.frame(t, LiveLook.lookNow())) {
             emitLook(s);
+        }
+        boolean scanKeyboard = t - keyboardScanT >= 2_000_000L;
+        if (scanKeyboard) {
+            keyboardScanT = t;
+        }
+        InputTrack.Sample in = inputChanges.frame(t, tick, inputSampler.sample(Minecraft.getMinecraft(), scanKeyboard));
+        if (in != null) {
+            emitInput(in);
         }
         if (take != null) {
             take.frames++;

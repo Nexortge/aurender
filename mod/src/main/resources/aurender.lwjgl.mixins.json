@@ -1,0 +1,13 @@
+{
+  "required": false,
+  "package": "dev.aurender.mixin",
+  "compatibilityLevel": "JAVA_8",
+  "client": [
+    "LwjglKeyboardMixin",
+    "LwjglMouseMixin",
+    "EvergreenKeysMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 0
+  }
+}

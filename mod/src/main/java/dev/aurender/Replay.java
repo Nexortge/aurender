@@ -6,6 +6,7 @@ import net.minecraft.client.renderer.RenderHelper;
 import net.minecraft.client.gui.inventory.GuiContainer;
 import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.settings.KeyBinding;
 import com.mojang.authlib.GameProfile;
 import io.netty.buffer.Unpooled;
 import io.netty.channel.embedded.EmbeddedChannel;
@@ -133,6 +134,18 @@ final class Replay {
     /** The recorded look to draw with now, or null (the recording has none). */
     LookTrack.Look shownLook() {
         return finished ? null : shownLook;
+    }
+
+    /** The recorded inputs at the frame being drawn (live look 2); null when the recording has none. */
+    private volatile InputTrack.State shownInput;
+
+    InputTrack.State shownInput() {
+        return finished || LiveLook.oldBehaviour ? null : shownInput;
+    }
+
+    /** The self-test's diff (the render path with nothing hidden). */
+    boolean isDiff() {
+        return diffMode;
     }
 
     /** Recorded time of the frame being drawn, in milliseconds, or -1 while no replay is showing. */
@@ -376,6 +389,7 @@ final class Replay {
         chunks = new ChunkWait();
         Determinism.seed = rec.seed;
         Determinism.active = true;
+        Inputs.reset();
         connect();
     }
 
@@ -427,11 +441,19 @@ final class Replay {
                 AurenderMod.LOG.error("Packet " + p.id + " failed in replay", t);
             }
         }
-        channel.outboundMessages().clear();
+        drainOutbound();
     }
 
     int currentTick() {
         return ticksRun;
+    }
+
+    /** Throws away what the replayed client tried to send (there is no server), counting world actions (Inputs). */
+    private void drainOutbound() {
+        Object m;
+        while ((m = channel.readOutbound()) != null) {
+            Inputs.outbound(m);
+        }
     }
 
     /** The replayed game made an emitter itself (from a packet): mark the matching live record as covered. */
@@ -738,7 +760,7 @@ final class Replay {
                 AurenderMod.LOG.error("Packet " + p.id + " failed in replay", t);
             }
         }
-        channel.outboundMessages().clear();
+        drainOutbound();
     }
 
     private void tickOnce() {
@@ -755,8 +777,27 @@ final class Replay {
         PlayerState next = rec.stateAt(ticksRun + 1);
         if (mc.thePlayer != null && next != null) {
             mc.thePlayer.setPosition(next.x, next.y, next.z);
+            if (!LiveLook.oldBehaviour) {
+                // the hand (ItemRenderer) is updated inside the tick: a hotbar switch shows on the same tick as live
+                next.applyHotbar(mc.thePlayer);
+            }
+        }
+        // Live look 2: the game's input handling runs on the recorded inputs, as it did live (mods hooked into it react),
+        // which it only does with no screen open: the viewer's screen is out of the way for the tick. Not while a menu
+        // of the player's is open (it reads the real keys), nor while the client's own menu has the screen.
+        GuiScreen viewer = null;
+        InputTrack.State inputs = null;
+        GuiScreen open = mc.currentScreen;
+        if (!LiveLook.oldBehaviour && !menuReleased && !rec.inputs.isEmpty()
+                && (open == null || open == screen || open instanceof GuiDownloadTerrain)) {
+            inputs = rec.inputs.atTickEnd(ticksRun + 1);
+            if (open == screen && inputs != null) {
+                viewer = screen;
+                mc.currentScreen = null;
+            }
         }
         long tk0 = System.nanoTime();
+        Inputs.beginTick(inputs);
         try {
             mc.runTick();
         } catch (Throwable t) {
@@ -765,6 +806,14 @@ final class Replay {
                 java.io.StringWriter sw = new java.io.StringWriter();
                 t.printStackTrace(new java.io.PrintWriter(sw));
                 rlog.important("TICK FAILED at tick " + ticksRun + ": " + sw.toString().replace("\r", "").replace("\n", " | "));
+            }
+        } finally {
+            Inputs.endTick();
+            if (viewer != null) {
+                if (mc.currentScreen != null && mc.currentScreen != viewer) {
+                    Inputs.screenLeftOpen(mc.currentScreen);
+                }
+                mc.currentScreen = viewer;
             }
         }
         nsTicks += System.nanoTime() - tk0;
@@ -775,7 +824,7 @@ final class Replay {
         // as the live game showed them; waiting longer (it was 2 ticks) made them pop in half-way through their motion.
         // A late replayed spawn of the same particle then finds nothing to match and is dropped.
         injectParticles(ticksRun - 1);
-        channel.outboundMessages().clear();
+        drainOutbound();
         reclaimScreen();
     }
 
@@ -1806,6 +1855,7 @@ final class Replay {
             p.rotationPitch = p.prevRotationPitch = rec.pitchAt(t);
         }
         shownLook = rec.look.isEmpty() ? null : rec.look.at(t);
+        shownInput = rec.inputs.isEmpty() ? null : rec.inputs.at(t);
         Timer timer = ((MinecraftAccessor) mc).aurender$getTimer();
         timer.renderPartialTicks = partial;
         mc.ingameGUI.prevVignetteBrightness = rec.vignetteAt(t);
@@ -1942,7 +1992,8 @@ final class Replay {
             throw new java.io.IOException("Window is " + w + "x" + h + " but live frames are "
                     + liveIn.w + "x" + liveIn.h + ": run the diff with the same window size");
         }
-        diff = new FrameDiff(Library.logs(), recFile.getName().replaceAll("\\.aur$", ""), w, h);
+        // the self-test's "before" diff keeps its own log, to compare frame by frame with the one after
+        diff = new FrameDiff(Library.logs(), recFile.getName().replaceAll("\\.aur$", "") + (LiveLook.oldBehaviour ? ".before" : ""), w, h);
         lastDiff = null;
         AurenderMod.LOG.info("Diff: comparing the saved live frames of " + recFile.getName());
     }
@@ -2212,6 +2263,9 @@ final class Replay {
         finished = true;
         active = null;
         LiveLook.replayEnded();
+        Inputs.endTick();
+        // keys the viewer passed on to the key bindings (see ReplayScreen) are not pressed in the game that comes back
+        KeyBinding.unPressAllKeys();
         lastFinish = why;
         Determinism.active = false;
         DynamicFps.resume();

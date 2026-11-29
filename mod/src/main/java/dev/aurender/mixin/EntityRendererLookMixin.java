@@ -24,6 +24,12 @@ abstract class EntityRendererLookMixin {
         }
     }
 
+    /** While a replay ticks or draws: the crosshair is on what it was on live (live look 2). */
+    @Inject(method = "getMouseOver", at = @At("RETURN"))
+    private void aurender$recordedTarget(float partialTicks, CallbackInfo ci) {
+        dev.aurender.Inputs.afterMouseOver();
+    }
+
     @Inject(method = "updateCameraAndRender",
             at = @At(value = "INVOKE", target = "Lnet/minecraft/client/renderer/EntityRenderer;renderWorld(FJ)V"))
     private void aurender$beforeWorld(float partialTicks, long nanoTime, CallbackInfo ci) {
