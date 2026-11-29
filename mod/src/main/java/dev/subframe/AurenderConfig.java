@@ -94,7 +94,7 @@ public final class AurenderConfig extends Config {
     private final Section replays = new Section(Library.Kind.REPLAYS);
 
     public AurenderConfig() {
-        super("aurender.json", "assets/aurender/icon.png", "Aurender", Category.UTILITY);
+        super("aurender.json", "Aurender", Category.UTILITY); // no icon: OneConfig draws the name on the card
         instance = this;
         saveOnChange("autoRecord");
         saveOnChange("maxSeconds");
