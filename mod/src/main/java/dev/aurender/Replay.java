@@ -89,8 +89,10 @@ final class Replay {
     private FrameSink sink;
 
     private boolean overrodeSettings;
-    private float savedFov, savedBob;
+    private float savedBob;
     private int savedRenderDistance, savedFramerate;
+    /** The player's own F5 view: the replay shows the recorded one, and puts this back when it ends. */
+    private int savedView;
     /** The window title before the replay ("luka"), put back when it ends. */
     private String savedTitle;
     /** The render has its own size (not the window's): the game's size is set back to the window's when it ends. */
@@ -123,14 +125,16 @@ final class Replay {
     private int pinnedResizes;
     private int warmup;
     private boolean running;
-    /** Recording time of the frame being drawn, for the FPS counter (-1 before the first). */
+    /** Recording time of the frame being drawn (-1 before the first): the glint clock. */
     private volatile long shownT = -1;
+    /** The recorded look (F5 view, FOV, FPS counter) at the frame being drawn; the first one until a frame is drawn. */
+    private volatile LookTrack.Look shownLook;
 
-    /**
-     * The frame rate the player had live at the moment of the recording being shown, or -1 when no replay is shown.
-     * Like the game's own counter it changes once a second: it is the count of the last whole recorded second (the
-     * first second of the recording shows its own count), not a window that slides with every drawn frame.
-     */
+    /** The recorded look to draw with now, or null (the recording has none). */
+    LookTrack.Look shownLook() {
+        return finished ? null : shownLook;
+    }
+
     /** Recorded time of the frame being drawn, in milliseconds, or -1 while no replay is showing. */
     static long shownMillis() {
         Replay r = active;
@@ -140,15 +144,11 @@ final class Replay {
         return r.shownT / 1_000_000L;
     }
 
+    /** The game's FPS counter as it was live at the moment being shown (it changes once a second), or -1. */
     static int recordedFps() {
         Replay r = active;
-        if (r == null || !r.running || r.finished || r.shownT < 0) {
-            return -1;
-        }
-        long second = 1_000_000_000L;
-        long start = r.rec.startTime();
-        long boundary = start + Math.max(1, Math.floorDiv(r.shownT - start, second)) * second;
-        return r.rec.fpsAt(boundary);
+        LookTrack.Look l = r == null || !r.running ? null : r.shownLook();
+        return l == null ? -1 : l.fps;
     }
     private boolean finished;
 
@@ -163,9 +163,11 @@ final class Replay {
     private long menuReleaseT, menuSavedPos, menuLastTick;
     private final boolean diffMode;
     private FrameDiff diff;
-    private java.io.DataInputStream liveIn;
-    private byte[][] diffLive;
-    private int diffW, diffH;
+    private LiveCapture.Reader liveIn;
+    /** The latest recording time drawn in the diff: the replay cannot go back past a tick, so no frame before it. */
+    private long diffLastT = Long.MIN_VALUE;
+    /** The last diff test's totals (read by the self-test), or null. */
+    static volatile FrameDiff.Result lastDiff;
     private float lastPartial;
     private int particlesMatched, particlesUnmatched, emittersInjected, particlesInjected, particlesInjectFailed;
     private final java.util.TreeMap<String, int[]> particleStats = new java.util.TreeMap<String, int[]>();
@@ -177,6 +179,7 @@ final class Replay {
         this.diffMode = diffMode;
         this.preview = preview;
         this.outFile = outFile;
+        this.shownLook = rec.look.at(rec.startTime());
         readRenderSettings();
         applyRange();
         this.warmup = AurenderMod.warmupFrames;
@@ -338,7 +341,7 @@ final class Replay {
     private void begin() throws Exception {
         DynamicFps.pause();
         GameSettings gs = mc.gameSettings;
-        savedFov = gs.fovSetting;
+        savedView = gs.thirdPersonView;
         savedRenderDistance = gs.renderDistanceChunks;
         savedBob = gs.viewBobbing ? 1 : 0;
         savedHideGui = gs.hideGUI;
@@ -351,11 +354,11 @@ final class Replay {
         if (!preview) {
             speedUpChunkBuilding(true);
         }
-        // by default the replay uses your CURRENT settings, so changing FOV, render distance, resource packs or
-        // OptiFine options after recording applies to the replay; the diff test needs the recorded ones
+        // by default the replay uses your CURRENT settings, so changing render distance, resource packs or OptiFine
+        // options after recording applies to the replay; the diff test needs the recorded ones. The F5 view, FOV and
+        // FPS counter always come from the recording (LiveLook)
         overrodeSettings = diffMode || AurenderMod.useRecordedSettings;
         if (overrodeSettings) {
-            gs.fovSetting = rec.fov;
             gs.renderDistanceChunks = rec.renderDistance;
             gs.viewBobbing = rec.viewBobbing;
         }
@@ -897,11 +900,6 @@ final class Replay {
             } catch (Throwable t) {
                 AurenderMod.LOG.error("Reading input failed", t);
             }
-            try {
-                Freecam.input();
-            } catch (Throwable t) {
-                AurenderMod.LOG.error("Free camera input failed", t);
-            }
         }
     }
 
@@ -1136,7 +1134,8 @@ final class Replay {
     }
 
     private boolean crosshairActive() {
-        return AurenderMod.crosshairOverlay && running && !preview && !diffMode && !finished && !CrosshairOverlay.lunarCrosshairActive();
+        // the diff test runs the render path, crosshair included
+        return AurenderMod.crosshairOverlay && running && !preview && !finished && !CrosshairOverlay.lunarCrosshairActive();
     }
 
     /** True while the game's own crosshair is cancelled for the subframes of a render. */
@@ -1776,7 +1775,7 @@ final class Replay {
             p.rotationYaw = p.prevRotationYaw = rec.yawAt(t);
             p.rotationPitch = p.prevRotationPitch = rec.pitchAt(t);
         }
-        Freecam.apply();
+        shownLook = rec.look.isEmpty() ? null : rec.look.at(t);
         Timer timer = ((MinecraftAccessor) mc).aurender$getTimer();
         timer.renderPartialTicks = partial;
         mc.ingameGUI.prevVignetteBrightness = rec.vignetteAt(t);
@@ -1907,39 +1906,77 @@ final class Replay {
     }
 
     private void loadLiveFrames(int w, int h) throws java.io.IOException {
-        File f = LiveCapture.liveFile(recFile);
-        // streamed one frame at a time: a long recording's live frames do not fit in memory
-        liveIn = new java.io.DataInputStream(new java.io.BufferedInputStream(new java.io.FileInputStream(f), 1 << 20));
-        diffW = liveIn.readInt();
-        diffH = liveIn.readInt();
-        if (diffW != w || diffH != h) {
+        liveIn = new LiveCapture.Reader(recFile);
+        if (liveIn.w != w || liveIn.h != h) {
+            liveIn.close();
             throw new java.io.IOException("Window is " + w + "x" + h + " but live frames are "
-                    + diffW + "x" + diffH + ": run the diff with the same window size");
+                    + liveIn.w + "x" + liveIn.h + ": run the diff with the same window size");
         }
-        diffLive = new byte[1][w * h * 3];
-        diff = new FrameDiff(recFile);
-        AurenderMod.LOG.info("Diff: comparing the saved live frames of " + f.getName());
+        diff = new FrameDiff(Library.logs(), recFile.getName().replaceAll("\\.aur$", ""), w, h);
+        lastDiff = null;
+        AurenderMod.LOG.info("Diff: comparing the saved live frames of " + recFile.getName());
     }
 
-    /** Renders exactly the live frame's moment as one unblended subframe and compares it with the saved live pixels. */
+    /**
+     * One saved live frame: the replay draws the recorded frame with the same time, and the frames around it (see
+     * FrameDiff.OFFSETS), each as one unblended subframe, the way a render draws it, and compares.
+     */
     private void diffStep() {
-        int k;
+        LiveCapture.Sample live;
         try {
-            k = liveIn.readInt();
-            liveIn.readFully(diffLive[0]);
-        } catch (java.io.EOFException end) {
-            logProbeSummary();
-            AurenderMod.LOG.info("DIFF RESULT: " + diff.finish());
-            finish("diff finished");
-            return;
+            live = liveIn.next();
         } catch (java.io.IOException e) {
             AurenderMod.LOG.error("Reading live frames failed", e);
             finish("error");
             return;
         }
-        renderSubframe(rec.frameT[k]);
-        logProbeMismatch(k);
-        diff.add(k, diffLive[0], LiveCapture.readFramebuffer(diffW, diffH), diffW, diffH);
+        if (live == null) {
+            logProbeSummary();
+            lastDiff = diff.finish();
+            for (String line : lastDiff.summary.split("\n")) {
+                AurenderMod.LOG.info("DIFF RESULT: " + line);
+            }
+            finish("diff finished");
+            return;
+        }
+        int k = rec.frameIndexOf(live.t);
+        if (k < 0) {
+            diff.notInRecording();
+            return;
+        }
+        FrameDiff.Shot[] shots = new FrameDiff.Shot[2 * FrameDiff.OFFSETS + 1];
+        FrameDiff.Truth used = null;
+        boolean gameFb = OpenGlHelper.isFramebufferEnabled() && mc.getFramebuffer() != null && mc.getFramebuffer().framebufferObject > 0;
+        for (int o = -FrameDiff.OFFSETS; o <= FrameDiff.OFFSETS; o++) {
+            int i = k + o;
+            if (i < 0 || i >= rec.frameCount || rec.frameT[i] < diffLastT) {
+                continue;
+            }
+            if (gameFb) {
+                mc.getFramebuffer().bindFramebuffer(true);
+            }
+            LiveCapture.armReplay();
+            renderSubframe(rec.frameT[i]);
+            diffLastT = rec.frameT[i];
+            if (drawsCrosshairItself()) {
+                CrosshairOverlay.draw();
+            }
+            byte[] full = LiveCapture.readFramebuffer(liveIn.w, liveIn.h);
+            byte[] world = LiveCapture.takeReplayWorld();
+            shots[o + FrameDiff.OFFSETS] = new FrameDiff.Shot(world != null ? world : full, full);
+            if (o == 0) {
+                used = LiveLook.truthNow();
+                logProbeMismatch(k);
+            }
+            if (gameFb) {
+                mc.getFramebuffer().unbindFramebuffer();
+            }
+        }
+        if (used == null) {
+            diff.notInRecording();
+            return;
+        }
+        diff.add(live.t, (live.t - rec.startTime()) / 1e9, live.shot, live.truth, shots, used);
     }
 
     private final int[] probeCounts = new int[Probe.SIZE];
@@ -2139,12 +2176,12 @@ final class Replay {
             setLukaMotionBlur(true);
             AurenderMod.LOG.info("[render] luka Motion Blur is back on");
         }
-        Freecam.exit();
         if (finished) {
             return;
         }
         finished = true;
         active = null;
+        LiveLook.replayEnded();
         lastFinish = why;
         Determinism.active = false;
         DynamicFps.resume();
@@ -2175,15 +2212,12 @@ final class Replay {
         }
         deleteRenderTarget();
         if (liveIn != null) {
-            try {
-                liveIn.close();
-            } catch (java.io.IOException ignored) {
-            }
+            liveIn.close();
         }
         ((MinecraftAccessor) mc).aurender$setTimer(savedTimer);
         GameSettings gs = mc.gameSettings;
+        gs.thirdPersonView = savedView;
         if (overrodeSettings) {
-            gs.fovSetting = savedFov;
             gs.renderDistanceChunks = savedRenderDistance;
             gs.viewBobbing = savedBob != 0;
         }

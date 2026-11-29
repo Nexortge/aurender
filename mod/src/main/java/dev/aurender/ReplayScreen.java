@@ -166,14 +166,11 @@ final class ReplayScreen extends GuiScreen {
         if (r.isLooping()) {
             line += "     looping the selection";
         }
-        if (Freecam.on()) {
-            line += "     " + Freecam.describe() + (Freecam.cursorFree() ? "  (Tab: steer)" : "  (right click a player: their POV, Tab: mouse)");
-        }
         if (!kills.isEmpty()) {
             line += "     Kills: " + kills.size() + "  (J / K: previous / next)";
         }
         drawString(fontRendererObj, line, xa, BAR_Y1 + 6, 0xFFFFFF);
-        drawString(fontRendererObj, "Click: jump   Wheel: zoom   I/O: render range   X: clear   L: loop   Space: pause   R: restart   J/K: kills   F: freecam   F5: view   Esc: menu",
+        drawString(fontRendererObj, "Click: jump   Wheel: zoom   I/O: render range   X: clear   L: loop   Space: pause   R: restart   J/K: kills   Esc: menu",
                 xa, 6, 0xBBBBBB);
 
         // time under the pointer
@@ -202,11 +199,7 @@ final class ReplayScreen extends GuiScreen {
     @Override
     protected void mouseClicked(int x, int y, int button) {
         Replay r = Replay.active;
-        if (r != null && r.isPreview() && Freecam.on() && button == 1) {
-            Freecam.rightClick();
-            return;
-        }
-        if (r == null || !r.isPreview() || button != 0 || !onBar(x, y) || !Freecam.cursorFree()) {
+        if (r == null || !r.isPreview() || button != 0 || !onBar(x, y)) {
             return;
         }
         fitView(r);
@@ -264,7 +257,7 @@ final class ReplayScreen extends GuiScreen {
         super.handleMouseInput();
         int wheel = Mouse.getEventDWheel();
         Replay r = Replay.active;
-        if (wheel == 0 || r == null || !r.isPreview() || !Freecam.cursorFree()) {
+        if (wheel == 0 || r == null || !r.isPreview()) {
             return;
         }
         int x = Mouse.getEventX() * width / mc.displayWidth;
@@ -314,22 +307,7 @@ final class ReplayScreen extends GuiScreen {
             return;
         }
         long step = isShiftKeyDown() ? 1_000_000_000L : 5_000_000_000L;
-        if (keyCode == Keyboard.KEY_F) {
-            Freecam.toggle();
-            return;
-        }
-        if (keyCode == Keyboard.KEY_TAB) {
-            Freecam.toggleCursor();
-            return;
-        }
-        if (keyCode == mc.gameSettings.keyBindTogglePerspective.getKeyCode()) {
-            cyclePerspective();
-            return;
-        }
         if (keyCode == Keyboard.KEY_ESCAPE) {
-            if (Freecam.on() && !Freecam.cursorFree()) {
-                Freecam.toggleCursor(); // the menu needs the mouse
-            }
             mc.displayGuiScreen(new ReplayMenuScreen());
         } else if (keyCode == AurenderMod.clientMenuKey) {
             r.releaseForClientMenu();
@@ -360,15 +338,6 @@ final class ReplayScreen extends GuiScreen {
         } else if (keyCode == Keyboard.KEY_HOME) {
             r.seekRel(0);
         }
-    }
-
-    /** The perspective key (F5 by default): first person, behind, in front. Not while the free camera is on. */
-    private void cyclePerspective() {
-        if (Freecam.on()) {
-            return;
-        }
-        mc.gameSettings.thirdPersonView = (mc.gameSettings.thirdPersonView + 1) % 3;
-        mc.renderGlobal.setDisplayListEntitiesDirty();
     }
 
     @Override

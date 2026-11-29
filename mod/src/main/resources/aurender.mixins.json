@@ -18,11 +18,12 @@
     "WorldMixin",
     "PlayerControllerMPMixin",
     "EntityRendererHandMixin",
-    "RenderPlayerFreecamMixin",
     "LookLabelMixin",
     "LookNameMixin",
     "LookChatMixin",
-    "LookOptionsMixin"
+    "LookOptionsMixin",
+    "EntityRendererLookMixin",
+    "EntityPlayerAccessor"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -14,7 +14,7 @@ import java.util.Properties;
  * (and that copy never writes options.txt, see mixin LookOptionsMixin), luka's HUD modules are switched without saving.
  *
  * <pre>
- * look.fov=90  look.renderDistance=12  look.brightness=0..100|full  look.particles=all|decreased|minimal
+ * look.renderDistance=12  look.brightness=0..100|full  look.particles=all|decreased|minimal
  * look.bobbing=on|off  look.time=0..23999  look.weather=clear  look.resourcePack=&lt;file name in resourcepacks&gt;
  * hide.hud  hide.hand  hide.crosshair  hide.chat  hide.scoreboard  hide.nametags   (=true)
  * hud.&lt;luka HUD module name&gt;=true|false
@@ -22,7 +22,7 @@ import java.util.Properties;
  * Unset keys leave the game as it is (the recording's settings, the player's options).
  */
 final class RenderLook {
-    static int fov = -1, renderDistance = -1, particles = -1, bobbing = -1, time = -1;
+    static int renderDistance = -1, particles = -1, bobbing = -1, time = -1;
     /** Brightness in percent (0..100), 1000 for fullbright, -1 unchanged. */
     static int brightness = -1;
     static boolean clearWeather, hideHud, hideHand, hideCrosshair, hideChat, hideScoreboard, hideNametags;
@@ -39,7 +39,7 @@ final class RenderLook {
     }
 
     static void load(Properties p) {
-        fov = num(p, "look.fov", 30, 110);
+        // no look.fov: the FOV always comes from the recording (live look 1)
         renderDistance = num(p, "look.renderDistance", 2, 32);
         time = num(p, "look.time", 0, 23999);
         String b = p.getProperty("look.brightness", "").trim();
@@ -62,7 +62,7 @@ final class RenderLook {
                 hud.put(key.substring(4), Boolean.parseBoolean(p.getProperty(key).trim()));
             }
         }
-        AurenderMod.LOG.info("[look] fov=" + fov + " renderDistance=" + renderDistance + " brightness=" + brightness + " particles=" + particles
+        AurenderMod.LOG.info("[look] renderDistance=" + renderDistance + " brightness=" + brightness + " particles=" + particles
                 + " bobbing=" + bobbing + " time=" + time + " clearWeather=" + clearWeather + " pack='" + resourcePack + "' hide: hud=" + hideHud
                 + " hand=" + hideHand + " crosshair=" + hideCrosshair + " chat=" + hideChat + " scoreboard=" + hideScoreboard
                 + " nametags=" + hideNametags + " modules=" + hud);
@@ -83,9 +83,6 @@ final class RenderLook {
 
     /** Game options, after the replay set its own (Replay.begin). */
     static void applySettings(GameSettings gs) {
-        if (fov > 0) {
-            gs.fovSetting = fov;
-        }
         if (renderDistance > 0) {
             gs.renderDistanceChunks = renderDistance;
         }
@@ -173,7 +170,7 @@ final class RenderLook {
 
     /** Back to "nothing changed" (render server, between jobs). The loaded resource pack stays until a job wants another. */
     static void reset() {
-        fov = renderDistance = particles = bobbing = time = brightness = -1;
+        renderDistance = particles = bobbing = time = brightness = -1;
         clearWeather = hideHud = hideHand = hideCrosshair = hideChat = hideScoreboard = hideNametags = false;
         resourcePack = "";
         hud.clear();

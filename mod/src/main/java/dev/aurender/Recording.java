@@ -24,13 +24,14 @@ final class Recording {
 
     String playerName;
     UUID playerId;
-    float fov;
+    /** The F5 view, final FOV and FPS counter as they changed live. */
+    final LookTrack look = new LookTrack();
     int renderDistance;
     boolean viewBobbing;
     /** Client ticks completed when the world first existed; replay world ticks start counting here. */
     int joinTick;
     long seed;
-    /** Wall-clock time (epoch ms) of the first frame; -1 for files from before version 17, which did not save it. */
+    /** Wall-clock time (epoch ms) of the first frame. */
     long clockMs = -1;
     /** Every particle class in the recording, and those that hold a reference that cannot be recorded. */
     final java.util.HashSet<String> classSeen = new java.util.HashSet<String>();
@@ -81,24 +82,23 @@ final class Recording {
                 throw new IOException("Not an Aurender recording: " + f);
             }
             int version = in.readInt();
-            if (version < Recorder.OLDEST_VERSION || version > Recorder.VERSION) {
-                throw new IOException("Unsupported recording version " + version);
+            if (version != Recorder.VERSION) {
+                throw new IOException("Recording version " + version + " is from an older Aurender and no longer plays (this one reads "
+                        + Recorder.VERSION + ")");
             }
             r.playerName = in.readUTF();
             String uuid = in.readUTF();
             r.playerId = uuid.isEmpty() ? null : UUID.fromString(uuid);
-            r.fov = in.readFloat();
             r.renderDistance = in.readInt();
             r.viewBobbing = in.readBoolean();
             r.seed = in.readLong();
-            if (version >= 17) {
-                r.clockMs = in.readLong();
-            }
+            r.clockMs = in.readLong();
             r.readRecords(in);
         } finally {
             in.close();
         }
         r.computeApplied();
+        r.look.finish();
         if (r.frameCount < 2) {
             throw new IOException("Recording has no rendered frames");
         }
@@ -181,6 +181,11 @@ final class Recording {
                         l.add(new int[]{d.readInt(), d.readInt(), 0});
                         break;
                     }
+                    case Recorder.REC_LOOK: {
+                        long t = d.readLong();
+                        look.add(t, new LookTrack.Look(d.readByte(), d.readFloat(), d.readFloat(), d.readInt()));
+                        break;
+                    }
                     case Recorder.REC_JOIN:
                         joinTick = d.readInt();
                         break;
@@ -244,25 +249,6 @@ final class Recording {
 
     long endTime() {
         return frameT[frameCount - 1];
-    }
-
-    /** Frames the live game drew in the second up to t: the frame rate the player had at that moment. */
-    int fpsAt(long t) {
-        return frameCount < 2 ? 0 : framesUpTo(t) - framesUpTo(t - 1_000_000_000L);
-    }
-
-    /** How many recorded frames have frameT <= t. */
-    private int framesUpTo(long t) {
-        int lo = 0, hi = frameCount;
-        while (lo < hi) {
-            int mid = (lo + hi) >>> 1;
-            if (frameT[mid] <= t) {
-                lo = mid + 1;
-            } else {
-                hi = mid;
-            }
-        }
-        return lo;
     }
 
     /** Index i such that frameT[i] <= t < frameT[i+1], clamped. */
@@ -358,6 +344,12 @@ final class Recording {
             }
         }
         return best < 0 ? null : q.remove(best);
+    }
+
+    /** The index of the frame recorded at exactly this time, or -1. */
+    int frameIndexOf(long t) {
+        int i = java.util.Arrays.binarySearch(frameT, 0, frameCount, t);
+        return i >= 0 ? i : -1;
     }
 
     float yawAt(long t) {

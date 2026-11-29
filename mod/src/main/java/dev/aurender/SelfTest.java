@@ -13,7 +13,7 @@ import java.io.File;
  * for a few seconds while recording, leaves, replays the recording to an mp4 and quits.
  */
 final class SelfTest {
-    private enum Stage { MENU, JOINING, RECORDING, LEAVING, REPLAYING, DONE, VIEWING }
+    private enum Stage { MENU, JOINING, IDLE, RECORDING, LEAVING, REPLAYING, DONE, VIEWING }
 
     private static final int RECORD_TICKS = 200;
     private static final boolean VIEWER = Boolean.getBoolean("aurender.viewer");
@@ -28,6 +28,11 @@ final class SelfTest {
     private static final boolean SHOT = Boolean.getBoolean("aurender.shot");
     private static final boolean TWO_TAKES = Boolean.getBoolean("aurender.twotakes");
     private final PvpBot bot = new PvpBot();
+    /** The scripted live-look session (-Daurender.livelook=true), or null. */
+    private final LiveLookScript script = LiveLookScript.enabled() ? new LiveLookScript() : null;
+    private boolean scriptReported;
+    /** The script's diff with the replay drawing as before live look 1, for the before/after numbers. */
+    private FrameDiff.Result beforeDiff;
 
     private final Minecraft mc = Minecraft.getMinecraft();
     private Stage stage = Stage.MENU;
@@ -47,6 +52,17 @@ final class SelfTest {
         return Boolean.getBoolean("aurender.selftest");
     }
 
+    SelfTest() {
+        if (!NOSTART) {
+            // the test starts its own recording; the player's auto-record would start another one first (this session only)
+            AurenderMod.autoRecord = false;
+        }
+        if (script != null) {
+            // the frame rate without recording is measured: no replay buffer streaming meanwhile (this session only)
+            AurenderMod.replayBuffer = false;
+        }
+    }
+
     /** Called once per client tick (end of Minecraft#runTick) from AurenderMod. */
     public void onTick() {
         timer++;
@@ -59,7 +75,13 @@ final class SelfTest {
         }
         switch (stage) {
             case MENU:
-                if (RENDERREC != null && menuReady()) {
+                boolean lobby = mc.theWorld != null && timer > 100;
+                if (lobby) {
+                    // OneClient's PolyPlus lobby is a local world that it opens again as soon as it is left and the main
+                    // menu shows: leave it and start the test right away, without waiting for a main menu
+                    leaveClientWorld();
+                }
+                if (RENDERREC != null && (lobby || menuReady())) {
                     AurenderMod.outputFps = Integer.getInteger("aurender.render.fps", 480);
                     AurenderMod.blend = Boolean.parseBoolean(System.getProperty("aurender.render.blend", "false"));
                     AurenderMod.maxSeconds = Integer.getInteger("aurender.render.seconds", 20);
@@ -75,14 +97,14 @@ final class SelfTest {
                     timer = 0;
                     break;
                 }
-                if (VIEWREC != null && menuReady()) {
+                if (VIEWREC != null && (lobby || menuReady())) {
                     AurenderMod.LOG.info("[view] starting the viewer on " + VIEWREC);
                     Replay.startPreview(new File(VIEWREC));
                     stage = Stage.VIEWING;
                     timer = 0;
                     break;
                 }
-                if (VIEWREC == null && menuReady()) {
+                if (VIEWREC == null && (lobby || menuReady())) {
                     AurenderMod.LOG.info("[selftest] opening world");
                     String worldName = System.getProperty("aurender.worldname", "sftest");
                     mc.launchIntegratedServer(worldName, worldName,
@@ -93,8 +115,13 @@ final class SelfTest {
                 }
                 break;
             case JOINING:
-                if (mc.thePlayer != null && mc.theWorld != null && timer > 80
+                if (mc.thePlayer != null && mc.theWorld != null && timer > 80 && mc.currentScreen != null
                         && !(mc.currentScreen instanceof net.minecraft.client.gui.GuiDownloadTerrain)) {
+                    // a screen left over from the lobby (PolyPlus draws its lobby as a screen over the world)
+                    AurenderMod.LOG.info("[selftest] closing " + mc.currentScreen.getClass().getName() + " in the test world");
+                    mc.displayGuiScreen(null);
+                }
+                if (mc.thePlayer != null && mc.theWorld != null && timer > 80 && mc.currentScreen == null) {
                     if (SHOT) {
                         mc.thePlayer.rotationPitch = mc.thePlayer.prevRotationPitch = 15f;
                         if (timer > 160) {
@@ -109,8 +136,15 @@ final class SelfTest {
                         }
                         break;
                     }
-                    AurenderMod.LOG.info("[selftest] in world, recording");
                     mc.thePlayer.rotationPitch = mc.thePlayer.prevRotationPitch = 15f; // other clients may start the player looking straight up
+                    if (script != null) {
+                        AurenderMod.LOG.info("[selftest] in world, playing the live-look script");
+                        script.setup();
+                        stage = Stage.IDLE;
+                        timer = 0;
+                        break;
+                    }
+                    AurenderMod.LOG.info("[selftest] in world, recording");
                     if (PVP) {
                         bot.setup();
                     } else {
@@ -126,7 +160,18 @@ final class SelfTest {
                     timer = 0;
                 }
                 break;
+            case IDLE:
+                if (timer >= LiveLookScript.IDLE) {
+                    AurenderMod.LOG.info("[selftest] recording the live-look script");
+                    Recorder.startKey();
+                    stage = Stage.RECORDING;
+                    timer = 0;
+                }
+                break;
             case RECORDING:
+                if (script != null) {
+                    script.tick(timer);
+                }
                 if (TWO_TAKES && timer == 100) {
                     Recorder.stopKey();
                 }
@@ -143,7 +188,7 @@ final class SelfTest {
                 }
                 if (PVP) {
                     bot.onTick();
-                } else {
+                } else if (script == null) {
                     if (timer == 60 || timer == 120) {
                         mc.thePlayer.swingItem();
                     }
@@ -151,7 +196,7 @@ final class SelfTest {
                         mc.thePlayer.jump();
                     }
                 }
-                if (timer >= (PVP ? 360 : RECORD_TICKS)) {
+                if (timer >= (script != null ? LiveLookScript.LENGTH : PVP ? 360 : RECORD_TICKS)) {
                     bot.stop();
                     if (!NOSTART) {
                         Recorder.stopKey();
@@ -185,10 +230,13 @@ final class SelfTest {
                         mc.gameSettings.particleSetting = Integer.getInteger("aurender.replay.particles");
                         AurenderMod.LOG.info("[selftest] particle setting changed to " + mc.gameSettings.particleSetting + " after recording");
                     }
+                    leaveClientWorld();
                     AurenderMod.LOG.info("[selftest] replaying " + newest);
                     if (VIEWER) {
                         Replay.startPreview(newest);
                     } else if (AurenderMod.captureLive) {
+                        // the script diffs twice: first as the replay drew before live look 1, then as it draws now
+                        LiveLook.oldBehaviour = script != null;
                         Replay.startDiff(newest);
                     } else {
                         Replay.start(newest);
@@ -212,6 +260,15 @@ final class SelfTest {
                     AurenderMod.maxSeconds = Integer.getInteger("aurender.viewer.seconds", 0);
                     Replay.active.startRender();
                 }
+                if (Replay.active == null && timer > 20 && script != null && LiveLook.oldBehaviour) {
+                    beforeDiff = Replay.lastDiff;
+                    LiveLook.oldBehaviour = false;
+                    leaveClientWorld();
+                    AurenderMod.LOG.info("[selftest] diffing again, with the replay as it draws now");
+                    Replay.startDiff(recorded);
+                    timer = 0;
+                    break;
+                }
                 if (Replay.active == null && timer > 20) {
                     stage = Stage.DONE;
                 }
@@ -219,6 +276,14 @@ final class SelfTest {
             case VIEWING:
                 break;
             case DONE:
+                if (script != null && !scriptReported && Replay.active == null) {
+                    scriptReported = true;
+                    script.report(beforeDiff, Replay.lastDiff);
+                    if (recorded != null && !Boolean.getBoolean("aurender.keeplive")) {
+                        // the live frames are large; -Daurender.keeplive=true keeps them to diff again after a change
+                        LiveCapture.liveFile(recorded).delete();
+                    }
+                }
                 // the sound check and the video's sound (added in the background after a render) first, a minute at most
                 boolean soundDone = (soundCheck == null || !soundCheck.isAlive()) && SoundMux.RUNNING.get() == 0;
                 if (!libraryChecked && timer > 20 && (soundDone || timer > 1200)) {
@@ -233,6 +298,15 @@ final class SelfTest {
                 break;
             default:
                 break;
+        }
+    }
+
+    /** Leaves a world the client opened by itself (OneClient's lobby comes back whenever the main menu shows). */
+    private void leaveClientWorld() {
+        if (mc.theWorld != null) {
+            AurenderMod.LOG.info("[selftest] leaving the world the client opened (" + mc.theWorld.getWorldInfo().getWorldName() + ")");
+            mc.theWorld.sendQuittingDisconnectingPacket();
+            mc.loadWorld(null);
         }
     }
 
@@ -495,7 +569,9 @@ final class SelfTest {
     /** Called at the start of every rendered frame (the Forge version's render-tick START phase). */
     public void onRenderStart() {
         viewerCheck();
-        if (stage == Stage.RECORDING && mc.thePlayer != null && mc.currentScreen == null) {
+        if (script != null && (stage == Stage.IDLE || stage == Stage.RECORDING)) {
+            script.frame(stage == Stage.RECORDING, timer);
+        } else if (stage == Stage.RECORDING && mc.thePlayer != null && mc.currentScreen == null) {
             if (PVP) {
                 bot.aim();
             } else {

@@ -30,9 +30,15 @@ import java.util.zip.GZIPOutputStream;
  *   <li>{@link #open} pins the records from one time to another for reading on a background thread.</li>
  * </ul>
  * Records must be appended in time order, from one thread. Disk work happens on the store's own thread.
+ * <p>
+ * Safety valve (idea from luka's SubFrame 1.7.4): when the disk falls far behind, records added with
+ * {@link #appendDroppable} (per-frame detail the game can do without) are dropped instead of queued, so a slow disk at
+ * thousands of frames per second cannot fill the memory. Everything else is always kept.
  */
 final class TakeStore {
     private static final Object END = new Object();
+    /** Above this many queued items, droppable records are dropped. */
+    static final int QUEUE_LIMIT = 100_000;
 
     private static final class Segment {
         final File file;
@@ -83,6 +89,8 @@ final class TakeStore {
     private final List<Segment> segments = new ArrayList<Segment>();
     private volatile Throwable failure;
     private long lastKeep = Long.MIN_VALUE;
+    /** Droppable records dropped so far (the appending thread only). */
+    private long dropped;
 
     // writer thread only
     private DataOutputStream out;
@@ -108,6 +116,20 @@ final class TakeStore {
 
     void append(long t, byte[] record) {
         queue.add(new Rec(t, false, record));
+    }
+
+    /** A record the take can do without when the disk is far behind (frames, particles). */
+    void appendDroppable(long t, byte[] record) {
+        if (queue.size() > QUEUE_LIMIT) {
+            dropped++;
+            return;
+        }
+        queue.add(new Rec(t, false, record));
+    }
+
+    /** How many droppable records were dropped so far. */
+    long dropped() {
+        return dropped;
     }
 
     void appendSticky(long t, byte[] record) {

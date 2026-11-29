@@ -9,6 +9,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(Minecraft.class)
 abstract class MinecraftMixin {
@@ -33,6 +34,15 @@ abstract class MinecraftMixin {
     @Inject(method = "drawSplashScreen", at = @At("HEAD"), require = 0)
     private void aurender$splash(CallbackInfo ci) {
         AurenderMod.onSplashScreen();
+    }
+
+    /** In a replay, FPS HUD mods show the frame rate the player had live. */
+    @Inject(method = "getDebugFPS", at = @At("HEAD"), cancellable = true)
+    private static void aurender$recordedFps(CallbackInfoReturnable<Integer> cir) {
+        int fps = dev.aurender.LiveLook.debugFps();
+        if (fps >= 0) {
+            cir.setReturnValue(fps);
+        }
     }
 
     @Inject(method = "runGameLoop", at = @At("HEAD"))

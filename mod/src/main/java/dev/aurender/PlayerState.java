@@ -4,6 +4,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.renderer.EntityRenderer;
 import net.minecraft.client.renderer.RenderGlobal;
+import dev.aurender.mixin.EntityPlayerAccessor;
 import dev.aurender.mixin.EntityRendererAccessor;
 import dev.aurender.mixin.RenderGlobalAccessor;
 
@@ -127,8 +128,14 @@ final class PlayerState {
         p.setSprinting(sprinting);
         p.setSneaking(sneaking);
         p.onGround = onGround;
-        if (useCount > 0) {
-            p.setItemInUse(p.getHeldItem(), useCount);
+        // written directly: setItemInUse does nothing when the stack is the one already in use, so the count (the bow's
+        // pull, how far the eating is) would stay where the first tick of the use left it
+        net.minecraft.item.ItemStack held = useCount > 0 ? p.getHeldItem() : null;
+        if (held != null && LiveLook.oldBehaviour) {
+            p.setItemInUse(held, useCount);
+        } else if (held != null) {
+            ((EntityPlayerAccessor) p).aurender$setItemInUse(held);
+            ((EntityPlayerAccessor) p).aurender$setItemInUseCount(useCount);
         } else {
             p.clearItemInUse();
         }

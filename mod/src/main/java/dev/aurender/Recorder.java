@@ -45,12 +45,11 @@ import java.util.zip.GZIPOutputStream;
  */
 final class Recorder {
     static final int MAGIC = 0x41555231; // "AUR1"
-    /** 17 added the wall-clock time of the first frame to the header. */
-    static final int VERSION = 17;
-    /** The oldest version that still loads (16: no clock time). */
-    static final int OLDEST_VERSION = 16;
-    static final int REC_PACKET = 1, REC_TICK = 2, REC_FRAME = 3, REC_JOIN = 4, REC_TICKSTART = 5, REC_PARTICLE = 6, REC_EMITTER = 7;
-    /** Only in the take store, never in a file: the header values (player, fov, render distance, view bobbing). */
+    /** 18: the look (F5 view, final FOV, FPS counter) as it changes (REC_LOOK); no FOV in the header. Older files do not load. */
+    static final int VERSION = 18;
+    static final int REC_PACKET = 1, REC_TICK = 2, REC_FRAME = 3, REC_JOIN = 4, REC_TICKSTART = 5, REC_PARTICLE = 6, REC_EMITTER = 7,
+            REC_LOOK = 8;
+    /** Only in the take store, never in a file: the header values (player, render distance, view bobbing). */
     private static final int REC_HEADER = 100;
     private static final long SEGMENT_NS = 5_000_000_000L;
 
@@ -98,7 +97,6 @@ final class Recorder {
 
     // header values last put in the store
     private String headerName, headerId;
-    private float headerFov;
     private int headerRenderDistance;
     private boolean headerBobbing;
 
@@ -115,12 +113,15 @@ final class Recorder {
         final int startTick;
         int frames, particles, gapsOver33, gapsOver100;
         long lastFrameNs, maxGapNs;
+        /** The store's dropped count when this recording started (see TakeStore's safety valve). */
+        final long droppedAtStart;
 
-        Take(File file, boolean byPlayer, long startT, int startTick) {
+        Take(File file, boolean byPlayer, long startT, int startTick, long droppedAtStart) {
             this.file = file;
             this.byPlayer = byPlayer;
             this.startT = startT;
             this.startTick = startTick;
+            this.droppedAtStart = droppedAtStart;
         }
     }
 
@@ -277,7 +278,7 @@ final class Recorder {
         }
         try {
             takeNotes.setLength(0);
-            current = new Take(freshFile(Library.Kind.RECORDINGS, "rec-"), byPlayer, now(), tick);
+            current = new Take(freshFile(Library.Kind.RECORDINGS, "rec-"), byPlayer, now(), tick, store.dropped());
             if (!streaming) {
                 beginStream();
             } else {
@@ -319,6 +320,11 @@ final class Recorder {
             return;
         }
         writeTakeLog(t, to);
+        long dropped = store.dropped() - t.droppedAtStart;
+        if (dropped > 0) {
+            AurenderMod.LOG.warn(t.file.getName() + ": the disk fell behind, so " + dropped
+                    + " frame and particle records were left out (the camera may look choppy there; ticks and packets are all in)");
+        }
         long from = recordingFrom(t, to);
         TakeStore.Window w = store.open(from, to);
         SoundCapture.Window soundWindow = sound.open(from, to);
@@ -442,23 +448,20 @@ final class Recorder {
         GameSettings gs = mc.gameSettings;
         final String name = mc.getSession().getProfile().getName();
         final String id = mc.getSession().getProfile().getId() == null ? "" : mc.getSession().getProfile().getId().toString();
-        final float fov = gs.fovSetting;
         final int renderDistance = gs.renderDistanceChunks;
         final boolean bobbing = gs.viewBobbing;
-        if (!force && name.equals(headerName) && id.equals(headerId) && fov == headerFov
+        if (!force && name.equals(headerName) && id.equals(headerId)
                 && renderDistance == headerRenderDistance && bobbing == headerBobbing) {
             return;
         }
         headerName = name;
         headerId = id;
-        headerFov = fov;
         headerRenderDistance = renderDistance;
         headerBobbing = bobbing;
         store.appendSticky(now(), record(REC_HEADER, new Body() {
             public void write(DataOutputStream d) throws IOException {
                 d.writeUTF(name);
                 d.writeUTF(id);
-                d.writeFloat(fov);
                 d.writeInt(renderDistance);
                 d.writeBoolean(bobbing);
             }
@@ -477,6 +480,32 @@ final class Recorder {
                     s.write(d);
                 }
             });
+            lookKeyframe();
+        }
+    }
+
+    /** What decides the look, per live frame; written only when it changes (LookTrack). */
+    private final LookTrack.Changes lookChanges = new LookTrack.Changes();
+
+    private void emitLook(final LookTrack.Sample s) {
+        // a change can go with the frames when the disk is far behind (the next tick's keyframe puts the look right); a
+        // keyframe never does
+        emit(REC_LOOK, !s.keyframe, new Body() {
+            public void write(DataOutputStream d) throws IOException {
+                d.writeLong(s.t);
+                d.writeByte(s.look.view);
+                d.writeFloat(s.look.worldFov);
+                d.writeFloat(s.look.handFov);
+                d.writeInt(s.look.fps);
+            }
+        });
+    }
+
+    /** After a tick record: the look again, so a file that starts at this tick knows it from its first frame. */
+    private void lookKeyframe() {
+        LookTrack.Sample k = lookChanges.keyframe();
+        if (k != null) {
+            emitLook(k);
         }
     }
 
@@ -496,6 +525,10 @@ final class Recorder {
             log.line("packets saved so far this session: " + packetsSaved + ", failed to save: " + packetsFailed
                     + (packetsFailed > 0 ? "  <-- these are missing from the recording" : ""));
             log.line("particles recorded: " + t.particles);
+            long dropped = store.dropped() - t.droppedAtStart;
+            if (dropped > 0) {
+                log.line("frame and particle records left out because the disk fell behind: " + dropped);
+            }
             log.line("java " + System.getProperty("java.version") + ", mods: " + net.fabricmc.loader.api.FabricLoader.getInstance().getAllMods().size());
             StringBuilder mods = new StringBuilder();
             for (net.fabricmc.loader.api.ModContainer m : net.fabricmc.loader.api.FabricLoader.getInstance().getAllMods()) {
@@ -600,13 +633,11 @@ final class Recorder {
                 DataInputStream h = new DataInputStream(new ByteArrayInputStream(header[0], 1, header[0].length - 1));
                 o.writeUTF(h.readUTF());
                 o.writeUTF(h.readUTF());
-                o.writeFloat(h.readFloat());
                 o.writeInt(h.readInt());
                 o.writeBoolean(h.readBoolean());
             } else {
                 o.writeUTF(headerName == null ? "" : headerName);
                 o.writeUTF(headerId == null ? "" : headerId);
-                o.writeFloat(headerFov);
                 o.writeInt(headerRenderDistance);
                 o.writeBoolean(headerBobbing);
             }
@@ -700,6 +731,11 @@ final class Recorder {
 
     /** Packets and the join marker describe the world, so they always go to the spool; the rest only while streaming. */
     private void emit(int type, Body body) {
+        emit(type, type == REC_FRAME || type == REC_PARTICLE, body);
+    }
+
+    /** Droppable: the take store may leave it out when the disk is far behind (see TakeStore's safety valve). */
+    private void emit(int type, boolean droppable, Body body) {
         boolean world = type == REC_PACKET || type == REC_JOIN;
         if (!world && !streaming) {
             return;
@@ -707,6 +743,8 @@ final class Recorder {
         byte[] rec = record(type, body);
         if (world) {
             spool.add(rec);
+        } else if (droppable) {
+            store.appendDroppable(now(), rec);
         } else {
             store.append(now(), rec);
         }
@@ -836,6 +874,8 @@ final class Recorder {
     /** Start of a rendered frame, after this loop iteration's packets and ticks have run. */
     void onRenderStart() {
         renderStart = now();
+        Take take = current;
+        LiveCapture.startFrame(take != null && AurenderMod.captureLive, take == null ? 0 : take.startT, renderStart);
     }
 
     int currentTick() {
@@ -1074,6 +1114,7 @@ final class Recorder {
                 s.write(d);
             }
         });
+        lookKeyframe();
     }
 
     /** End of a rendered frame: the camera angles are applied by the mouse during the frame, so read them now. */
@@ -1118,11 +1159,12 @@ final class Recorder {
                 }
             }
         });
+        for (LookTrack.Sample s : lookChanges.frame(t, LiveLook.lookNow())) {
+            emitLook(s);
+        }
         if (take != null) {
-            int index = take.frames++;
-            if (AurenderMod.captureLive) {
-                LiveCapture.capture(take.file, index);
-            }
+            take.frames++;
+            LiveCapture.endFrame(take.file, t, LiveLook.truthNow());
         }
     }
 }

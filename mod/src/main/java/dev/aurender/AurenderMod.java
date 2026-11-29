@@ -61,7 +61,8 @@ public final class AurenderMod implements ClientModInitializer {
     /** Chests and other containers the recorded player opened are drawn over the replay picture (and so in renders). */
     static boolean showContainers = true;
     static boolean captureLive = Boolean.getBoolean("aurender.diff");
-    static int liveStride = 8;
+    /** captureLive: a live frame is saved for the diff test this often (ms). */
+    static int liveEveryMs = 100;
     static String ffmpegPath = "ffmpeg";
     static String encoderArgs = Encoders.CPU_BLENDED;
     static String encoderMode = "auto";
@@ -379,7 +380,8 @@ public final class AurenderMod implements ClientModInitializer {
         maxSeconds = integer(p, "maxSeconds", maxSeconds, 0, 100000);
         maxRecordMinutes = integer(p, "maxRecordMinutes", maxRecordMinutes, 0, 1440);
         gpuQp = integer(p, "gpuQuality", gpuQp, 1, 51);
-        liveStride = integer(p, "liveStride", liveStride, 1, 1000);
+        liveEveryMs = integer(p, "liveEveryMs", liveEveryMs, 1, Integer.MAX_VALUE);
+        p.remove("liveStride");
         exportVideo = bool(p, "exportVideo", exportVideo);
         blend = bool(p, "blend", blend);
         outputPng = bool(p, "outputPng", outputPng);
@@ -424,7 +426,7 @@ public final class AurenderMod implements ClientModInitializer {
         p.setProperty("maxSeconds", Integer.toString(maxSeconds));
         p.setProperty("maxRecordMinutes", Integer.toString(maxRecordMinutes));
         p.setProperty("gpuQuality", Integer.toString(gpuQp));
-        p.setProperty("liveStride", Integer.toString(liveStride));
+        p.setProperty("liveEveryMs", Integer.toString(liveEveryMs));
         p.setProperty("exportVideo", Boolean.toString(exportVideo));
         p.setProperty("blend", Boolean.toString(blend));
         p.setProperty("outputPng", Boolean.toString(outputPng));
