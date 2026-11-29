@@ -52,6 +52,12 @@ final class PlayerState {
     double chaseX, chaseY, chaseZ, pchaseX, pchaseY, pchaseZ;
     private static final int POSE_BYTES = 7 * 4 + 6 * 8;
 
+    /**
+     * How many of the held item the client itself thought it had: it uses up blocks, pearls and snowballs at once,
+     * while the server's new stack comes a ping later. -1 = empty hand, -2 = not saved (older clips).
+     */
+    int heldCount = -2;
+
     static PlayerState capture(EntityPlayerSP p) {
         PlayerState s = new PlayerState();
         s.cloud = ((RenderGlobalAccessor) Minecraft.getMinecraft().renderGlobal).subframe$getCloudTickCounter();
@@ -87,6 +93,8 @@ final class PlayerState {
         s.head = p.rotationYawHead; s.phead = p.prevRotationYawHead;
         s.chaseX = p.chasingPosX; s.chaseY = p.chasingPosY; s.chaseZ = p.chasingPosZ;
         s.pchaseX = p.prevChasingPosX; s.pchaseY = p.prevChasingPosY; s.pchaseZ = p.prevChasingPosZ;
+        net.minecraft.item.ItemStack held = p.inventory.getCurrentItem();
+        s.heldCount = held == null ? -1 : held.stackSize;
         return s;
     }
 
@@ -131,6 +139,28 @@ final class PlayerState {
             p.chasingPosX = chaseX; p.chasingPosY = chaseY; p.chasingPosZ = chaseZ;
             p.prevChasingPosX = pchaseX; p.prevChasingPosY = pchaseY; p.prevChasingPosZ = pchaseZ;
         }
+        applyHeldCount(p);
+    }
+
+    /**
+     * Uses up the held item the way the live client did: on the same stack, not a new one. When the server's stack
+     * with the new count arrives later it then matches what is held, as it did live, so the hand does not dip as
+     * if another item had been picked (and the count on the hotbar changes when it did live). Never makes items.
+     */
+    private void applyHeldCount(EntityPlayerSP p) {
+        if (heldCount < -1) {
+            return;
+        }
+        net.minecraft.item.ItemStack held = p.inventory.getCurrentItem();
+        if (held == null) {
+            return;
+        }
+        if (heldCount == -1) {
+            // the last one was used up: the live client emptied the slot at once
+            p.inventory.mainInventory[p.inventory.currentItem] = null;
+        } else if (heldCount < held.stackSize) {
+            held.stackSize = heldCount;
+        }
     }
 
     void write(DataOutput o) throws IOException {
@@ -154,6 +184,7 @@ final class PlayerState {
         o.writeFloat(body); o.writeFloat(pbody); o.writeFloat(head); o.writeFloat(phead);
         o.writeDouble(chaseX); o.writeDouble(chaseY); o.writeDouble(chaseZ);
         o.writeDouble(pchaseX); o.writeDouble(pchaseY); o.writeDouble(pchaseZ);
+        o.writeInt(heldCount);
     }
 
     static PlayerState read(DataInputStream i) throws IOException {
@@ -180,6 +211,9 @@ final class PlayerState {
             s.body = i.readFloat(); s.pbody = i.readFloat(); s.head = i.readFloat(); s.phead = i.readFloat();
             s.chaseX = i.readDouble(); s.chaseY = i.readDouble(); s.chaseZ = i.readDouble();
             s.pchaseX = i.readDouble(); s.pchaseY = i.readDouble(); s.pchaseZ = i.readDouble();
+        }
+        if (i.available() >= 4) {
+            s.heldCount = i.readInt();
         }
         return s;
     }
