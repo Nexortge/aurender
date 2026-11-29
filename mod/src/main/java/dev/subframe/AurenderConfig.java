@@ -47,10 +47,6 @@ public final class AurenderConfig extends Config {
             description = "A recording stops and saves itself after this long, so a forgotten one can't fill your disk. 0 = no limit.")
     public static int maxRecordMinutes = 60;
 
-    @Number(title = "Max video length", category = SETTINGS, subcategory = RECORDING, min = 0, max = 100000, unit = "s",
-            description = "A render stops after this many seconds of video. 0 = no limit.")
-    public static int maxSeconds = 0;
-
     @Switch(title = "REC indicator", category = SETTINGS, subcategory = RECORDING,
             description = "Show the red REC mark on screen while recording.")
     public static boolean showIndicator = true;
@@ -101,7 +97,6 @@ public final class AurenderConfig extends Config {
         super("aurender.json", "Aurender", Category.UTILITY); // no icon: OneConfig draws the name on the card
         instance = this;
         saveOnChange("autoRecord");
-        saveOnChange("maxSeconds");
         saveOnChange("maxRecordMinutes");
         saveOnChange("showIndicator");
         saveOnChange("showContainers");
@@ -126,7 +121,6 @@ public final class AurenderConfig extends Config {
     private static Object fieldValue(String option) {
         switch (option) {
             case "autoRecord": return autoRecord;
-            case "maxSeconds": return maxSeconds;
             case "maxRecordMinutes": return maxRecordMinutes;
             case "showIndicator": return showIndicator;
             case "showContainers": return showContainers;
@@ -142,7 +136,6 @@ public final class AurenderConfig extends Config {
     protected void onInitialized(Tree tree) {
         // aurender.properties wins over whatever OneConfig loaded from aurender.json
         autoRecord = SubFrameMod.autoRecord;
-        maxSeconds = SubFrameMod.maxSeconds;
         maxRecordMinutes = SubFrameMod.maxRecordMinutes;
         showIndicator = SubFrameMod.showIndicator;
         showContainers = SubFrameMod.showContainers;

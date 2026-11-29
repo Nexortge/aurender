@@ -404,10 +404,6 @@ public final class SubFrameMod implements ClientModInitializer {
                 autoRecord = bool(given, key, autoRecord);
                 applied = Boolean.toString(autoRecord);
                 break;
-            case "maxSeconds":
-                maxSeconds = integer(given, key, maxSeconds, 0, 100000);
-                applied = Integer.toString(maxSeconds);
-                break;
             case "maxRecordMinutes":
                 maxRecordMinutes = integer(given, key, maxRecordMinutes, 0, 1440);
                 applied = Integer.toString(maxRecordMinutes);
