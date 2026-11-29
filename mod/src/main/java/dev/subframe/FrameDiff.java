@@ -47,7 +47,7 @@ final class FrameDiff {
     private int w, h;
 
     FrameDiff(File recording) {
-        this.dir = recording.getParentFile();
+        this.dir = Library.logs(); // not next to the recording: Aurender keeps its files/ folders for recordings only
         this.base = recording.getName().replaceAll("\\.sfr$", "");
     }
 

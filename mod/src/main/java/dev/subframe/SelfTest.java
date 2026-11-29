@@ -33,6 +33,11 @@ final class SelfTest {
     private Stage stage = Stage.MENU;
     private int timer;
     private boolean replayStarted;
+    /** The recording this test made (null when it renders a given file), and what was in aurender/ before it. */
+    private File recorded;
+    private final long startedAt = System.currentTimeMillis();
+    private final java.util.Set<String> rootBefore = rootNames();
+    private boolean libraryChecked;
 
     static boolean enabled() {
         return Boolean.getBoolean("subframe.selftest");
@@ -147,21 +152,15 @@ final class SelfTest {
                 break;
             case LEAVING:
                 if (timer > 60) {
-                    File dir = new File(mc.mcDataDir, SubFrameMod.MOD_ID);
-                    File newest = null;
-                    File[] files = dir.listFiles();
-                    if (files != null) {
-                        for (File f : files) {
-                            if (f.getName().endsWith(".sfr") && (newest == null || f.getName().compareTo(newest.getName()) > 0)) {
-                                newest = f;
-                            }
-                        }
-                    }
+                    File newest = Library.newest(Library.Kind.RECORDINGS);
+                    check("the new recording is in recordings/files/", newest != null && newest.lastModified() >= startedAt - 2000,
+                            newest == null ? "none there" : newest.getPath());
                     if (newest == null) {
                         SubFrameMod.LOG.error("[selftest] no recording found");
                         mc.shutdown();
                         return;
                     }
+                    recorded = newest;
                     if (Integer.getInteger("subframe.replay.particles") != null) {
                         // a settings change made after recording: the replay must follow it
                         mc.gameSettings.particleSetting = Integer.getInteger("subframe.replay.particles");
@@ -201,6 +200,10 @@ final class SelfTest {
             case VIEWING:
                 break;
             case DONE:
+                if (!libraryChecked && timer > 20) {
+                    libraryChecked = true;
+                    checkLibrary();
+                }
                 SubFrameMod.LOG.info("[selftest] done, replay started=" + replayStarted);
                 if (timer > 40) {
                     mc.shutdown();
@@ -209,6 +212,41 @@ final class SelfTest {
             default:
                 break;
         }
+    }
+
+    /** After the render: its video is in recordings/videos/, and nothing new landed loose in aurender/. */
+    private void checkLibrary() {
+        if (recorded != null && !SubFrameMod.captureLive) { // a diff run compares frames and writes no video
+            java.util.List<File> videos = Library.videosOf(recorded);
+            boolean inVideos = !videos.isEmpty();
+            for (File v : videos) {
+                inVideos &= v.getAbsoluteFile().getParentFile().equals(Library.videos(Library.Kind.RECORDINGS).getAbsoluteFile());
+            }
+            check("its video is in recordings/videos/", inVideos, videos.isEmpty() ? "no video for " + recorded.getName() : videos.toString());
+        }
+        java.util.List<String> loose = new java.util.ArrayList<String>();
+        for (String n : rootNames()) {
+            boolean allowed = n.equals(Library.logs().getName()) || n.equals(Library.Kind.RECORDINGS.folder)
+                    || n.equals(Library.Kind.REPLAYS.folder) || n.equals("selftest.properties")
+                    || (n.startsWith(".") && n.endsWith(".tmp"));
+            if (!allowed && !rootBefore.contains(n)) {
+                loose.add(n);
+            }
+        }
+        check("nothing new in the aurender/ root except temp files and logs", loose.isEmpty(), loose.isEmpty() ? "" : loose.toString());
+    }
+
+    private static java.util.Set<String> rootNames() {
+        java.util.Set<String> out = new java.util.HashSet<String>();
+        String[] names = Library.root().list();
+        if (names != null) {
+            out.addAll(java.util.Arrays.asList(names));
+        }
+        return out;
+    }
+
+    private static void check(String what, boolean ok, String detail) {
+        SubFrameMod.LOG.info("[library] " + (ok ? "ok: " : "FAIL: ") + what + (detail.isEmpty() ? "" : " (" + detail + ")"));
     }
 
     /** Turns the camera every frame while recording, so the frame-rate camera path has real content. */

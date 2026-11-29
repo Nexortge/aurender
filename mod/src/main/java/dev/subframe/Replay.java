@@ -309,7 +309,7 @@ final class Replay {
         try {
             Recording rec = Recording.load(file);
             String base = file.getName().replaceAll("\\.sfr$", "");
-            Replay r = new Replay(rec, file, jobOut != null ? jobOut : freeOutput(file.getParentFile(), base), diffMode, preview);
+            Replay r = new Replay(rec, file, jobOut != null ? jobOut : freeOutput(Library.videosFor(file), base), diffMode, preview);
             if (jobOut != null) {
                 r.range.start = Math.max(0, jobStart);
                 r.range.end = jobEnd > jobStart ? jobEnd : (rec.endTime() - rec.startTime()) / 1e9;
@@ -1364,7 +1364,7 @@ final class Replay {
         }
         try {
             String base = outFile.getName().replaceAll("\\.mp4$", "");
-            rlog = new FileLog(new File(outFile.getParentFile(), "logs/render-" + base + ".log"));
+            rlog = new FileLog(new File(Library.logs(), "render-" + base + ".log"));
             rlog.important("Aurender render log for " + recFile.getName());
             for (String l : RenderDiag.environment(rec).split("\n")) {
                 rlog.line(l);
@@ -2215,7 +2215,7 @@ final class Replay {
         mc.loadWorld(null);
         if (returnToManager) {
             returnToManager = false;
-            mc.displayGuiScreen(new ReplayManagerScreen(new GuiMainMenu()));
+            ReplayManagerScreen.reopenOn(recFile);
         } else {
             mc.displayGuiScreen(new GuiMainMenu());
         }

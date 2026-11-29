@@ -3,9 +3,7 @@ package dev.subframe;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiMainMenu;
 import net.minecraft.client.particle.EffectRenderer;
-import net.minecraft.client.settings.KeyBinding;
 import net.minecraft.network.NetworkManager;
 import net.minecraft.entity.Entity;
 import net.minecraft.world.World;
@@ -16,7 +14,6 @@ import org.lwjgl.input.Keyboard;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
-import java.util.Arrays;
 import java.util.Properties;
 
 /** Fabric/Ornithe entrypoint and guarded bridge used by the mixin platform hooks. */
@@ -59,12 +56,9 @@ public final class SubFrameMod implements ClientModInitializer {
     /** Render size; 0 = the game window's size. Set in the replay menu (presets or typed), kept in aurender.properties. */
     static int renderWidth, renderHeight;
 
-    static final KeyBinding startKey = new KeyBinding("Start recording", Keyboard.KEY_F6, "Aurender");
-    static final KeyBinding stopKey = new KeyBinding("Stop recording", Keyboard.KEY_F7, "Aurender");
-    static final KeyBinding managerKey = new KeyBinding("Open replay manager", Keyboard.KEY_F8, "Aurender");
+    // The start/stop recording keys are OneConfig keybinds on the settings page (AurenderConfig).
 
     private static final java.util.Map<String, Integer> PROBLEMS = new java.util.HashMap<String, Integer>();
-    private static boolean keysRegistered;
     private static boolean effectRendererWarned;
 
     @Override
@@ -161,7 +155,6 @@ public final class SubFrameMod implements ClientModInitializer {
             RenderJob.tick();
             RenderServer.tick();
             Minecraft mc = Minecraft.getMinecraft();
-            registerKeys(mc);
             if (mc.effectRenderer != null && !(mc.effectRenderer instanceof DeterministicEffectRenderer)) {
                 if (mc.effectRenderer.getClass() == EffectRenderer.class) {
                     mc.effectRenderer = new DeterministicEffectRenderer(mc.theWorld, mc.getTextureManager());
@@ -173,23 +166,6 @@ public final class SubFrameMod implements ClientModInitializer {
             Recorder recorder = Recorder.active;
             if (recorder != null) {
                 recorder.onTick();
-            }
-            while (startKey.isPressed()) {
-                Recorder.startKey();
-            }
-            while (stopKey.isPressed()) {
-                Recorder.stopKey();
-            }
-            // a menu screen is open on the title screen, and the game only feeds key bindings while none is: poll the key
-            boolean managerDown = org.lwjgl.input.Keyboard.isKeyDown(managerKey.getKeyCode());
-            if (managerDown && !managerWasDown && mc.theWorld == null && mc.currentScreen instanceof GuiMainMenu) {
-                ReplayManagerScreen.open();
-            }
-            managerWasDown = managerDown;
-            while (managerKey.isPressed()) {
-                if (mc.theWorld == null && (mc.currentScreen instanceof GuiMainMenu || mc.currentScreen == null)) {
-                    ReplayManagerScreen.open();
-                }
             }
         } catch (Throwable t) {
             problem("onClientTickEnd", t);
@@ -302,38 +278,8 @@ public final class SubFrameMod implements ClientModInitializer {
         Determinism.onWorldLoad(world);
     }
 
-    private static void registerKeys(Minecraft mc) {
-        if (keysRegistered || mc.gameSettings == null) {
-            return;
-        }
-        // options.txt was read before these keys existed: take their saved codes from it, or they come back as the defaults every start
-        for (KeyBinding key : new KeyBinding[] {startKey, stopKey, managerKey}) {
-            try {
-                File options = new File(mc.mcDataDir, "options.txt");
-                if (!options.isFile()) break;
-                String prefix = "key_" + key.getKeyDescription() + ":";
-                for (String line : java.nio.file.Files.readAllLines(options.toPath(), java.nio.charset.StandardCharsets.UTF_8)) {
-                    if (line.startsWith(prefix)) {
-                        key.setKeyCode(Integer.parseInt(line.substring(prefix.length()).trim()));
-                        break;
-                    }
-                }
-            } catch (Exception ignored) {
-                // keep the default
-            }
-        }
-        KeyBinding[] old = mc.gameSettings.keyBindings;
-        KeyBinding[] all = Arrays.copyOf(old, old.length + 3);
-        all[old.length] = startKey;
-        all[old.length + 1] = stopKey;
-        all[old.length + 2] = managerKey;
-        mc.gameSettings.keyBindings = all;
-        KeyBinding.resetKeyBindingArrayAndHash();
-        keysRegistered = true;
-    }
-
     private static void deleteStaleTemps() {
-        File[] files = new File(Minecraft.getMinecraft().mcDataDir, MOD_ID).listFiles();
+        File[] files = Library.root().listFiles();
         if (files != null) {
             for (File file : files) {
                 if (file.getName().startsWith(".") && file.getName().endsWith(".tmp") && !file.delete()) {
@@ -344,7 +290,6 @@ public final class SubFrameMod implements ClientModInitializer {
     }
 
     static SelfTest selfTest;
-    private static boolean managerWasDown;
 
     /** Developer hook: <gameDir>/aurender/selftest.properties becomes system properties for the automated checks. */
     private static void loadTestSettings() {
@@ -438,6 +383,73 @@ public final class SubFrameMod implements ClientModInitializer {
         } catch (Exception e) {
             LOG.warn("Could not write " + file, e);
         }
+    }
+
+    /**
+     * The settings page changed one setting: apply it with the same bounds as {@link #loadConfig()} and save that key
+     * to aurender.properties (the file stays the settings; the page only mirrors it). Only that key is written, so
+     * export settings changed in the render menu for this session are neither saved nor reset. Returns the value
+     * as applied (clamped), for the page to show.
+     */
+    static String applySetting(String key, String value) {
+        Properties given = new Properties();
+        given.setProperty(key, value == null ? "" : value);
+        String applied;
+        switch (key) {
+            case "autoRecord":
+                autoRecord = bool(given, key, autoRecord);
+                applied = Boolean.toString(autoRecord);
+                break;
+            case "maxSeconds":
+                maxSeconds = integer(given, key, maxSeconds, 0, 100000);
+                applied = Integer.toString(maxSeconds);
+                break;
+            case "showIndicator":
+                showIndicator = bool(given, key, showIndicator);
+                applied = Boolean.toString(showIndicator);
+                break;
+            case "showContainers":
+                showContainers = bool(given, key, showContainers);
+                applied = Boolean.toString(showContainers);
+                break;
+            case "ffmpegPath":
+                ffmpegPath = given.getProperty(key);
+                applied = ffmpegPath;
+                break;
+            case "vaapiDevice":
+                vaapiDevice = given.getProperty(key);
+                applied = vaapiDevice;
+                break;
+            case "warmupFrames":
+                warmupFrames = integer(given, key, warmupFrames, 0, 1000);
+                applied = Integer.toString(warmupFrames);
+                break;
+            case "asyncReadback":
+                asyncReadback = bool(given, key, asyncReadback);
+                applied = Boolean.toString(asyncReadback);
+                break;
+            default:
+                throw new IllegalArgumentException("not a settings page setting: " + key);
+        }
+        File file = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + ".properties").toFile();
+        Properties p = new Properties();
+        if (file.isFile()) {
+            try (FileInputStream in = new FileInputStream(file)) {
+                p.load(in);
+            } catch (Exception e) {
+                // writing now would drop every other setting in the file
+                LOG.warn("Could not read " + file + "; " + key + " is changed for this session only", e);
+                return applied;
+            }
+        }
+        p.setProperty(key, applied);
+        file.getParentFile().mkdirs();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            p.store(out, "Aurender settings");
+        } catch (Exception e) {
+            LOG.warn("Could not write " + file, e);
+        }
+        return applied;
     }
 
     private static boolean bool(Properties p, String key, boolean fallback) {

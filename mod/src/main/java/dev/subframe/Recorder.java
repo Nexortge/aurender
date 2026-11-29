@@ -87,9 +87,7 @@ final class Recorder {
         if (active != null || Replay.active != null) {
             return;
         }
-        Minecraft mc = Minecraft.getMinecraft();
-        File dir = new File(mc.mcDataDir, SubFrameMod.MOD_ID);
-        dir.mkdirs();
+        File dir = Library.root();
         try {
             String ts = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
             Recorder r = new Recorder(dir, new File(dir, ".spool-" + ts + ".tmp"));
@@ -183,7 +181,7 @@ final class Recorder {
         Minecraft mc = Minecraft.getMinecraft();
         try {
             String ts = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
-            finalFile = new File(dir, "rec-" + ts + ".sfr");
+            finalFile = new File(Library.files(Library.Kind.RECORDINGS), "rec-" + ts + ".sfr");
             takeFile = new File(dir, ".take-" + ts + ".tmp");
             take = new RecordWriter(takeFile);
             GameSettings gs = mc.gameSettings;
@@ -238,7 +236,7 @@ final class Recorder {
                 try {
                     spool.flushAndWait();
                     assemble(outF, takeF);
-                    chat("Saved " + outF.getName() + ". Watch it from the Replays button on the main menu (or F8 there).");
+                    chat("Saved " + outF.getName() + ". Find it on the Aurender settings page (OneConfig menu, Right Shift).");
                 } catch (Exception e) {
                     SubFrameMod.LOG.error("Could not save the recording", e);
                     chat("Could not save the recording: " + e);
@@ -254,7 +252,7 @@ final class Recorder {
     private void writeTakeLog() {
         try {
             double secs = (System.nanoTime() - takeStartNs) / 1e9;
-            FileLog log = new FileLog(new File(dir, "logs/record-" + finalFile.getName().replaceAll("\\.sfr$", "") + ".log"));
+            FileLog log = new FileLog(new File(Library.logs(), "record-" + finalFile.getName().replaceAll("\\.sfr$", "") + ".log"));
             log.line("Aurender recording log for " + finalFile.getName());
             log.line(String.format("take: %.1f s, %d frames (%.0f per second), %d ticks (%d to %d)", secs, takeFrames,
                     takeFrames / Math.max(0.001, secs), tick - takeStartTick, takeStartTick, (long) tick));

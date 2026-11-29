@@ -13,8 +13,6 @@ import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.Collections;
-import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -22,8 +20,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Lists every recording in the game's subframe folder: watch it, render it, rename it, delete it, open the folder.
- * Opened from a button on the main menu or with the manager key.
+ * Lists every recording (or every replay) in its Library folder: watch it, render it, rename it, delete it, open the
+ * videos folder. Opened from a list entry on the Aurender settings page; Done goes back to that page.
  */
 final class ReplayManagerScreen extends GuiScreen {
     private static final int WATCH = 1, RENDER = 2, RENAME = 3, DELETE = 4, FOLDER = 5, DONE = 6;
@@ -32,46 +30,33 @@ final class ReplayManagerScreen extends GuiScreen {
     private static final Map<String, String> INFO = new HashMap<String, String>();
     private static final Map<String, Long> INFO_STAMP = new HashMap<String, Long>();
 
-    private final GuiScreen parent;
+    private final Library.Kind kind;
     private final List<File> files = new ArrayList<File>();
     private ReplayList list;
     private int selected = -1;
     private GuiButton watchButton, renderButton, renameButton, deleteButton;
     private String status = "";
+    private boolean scrolledToSelection;
 
-    ReplayManagerScreen(GuiScreen parent) {
-        this.parent = parent;
+    /** The manager for one kind (its folder), with {@code select} (may be null) selected. */
+    ReplayManagerScreen(Library.Kind kind, File select) {
+        this.kind = kind;
+        reload(select == null ? null : select.getName());
     }
 
-    static File dir() {
-        return new File(Minecraft.getMinecraft().mcDataDir, SubFrameMod.MOD_ID);
+    private File dir() {
+        return Library.files(kind);
     }
 
-    /** Opens the manager over whatever screen is showing now. */
-    static void open() {
-        Minecraft mc = Minecraft.getMinecraft();
-        if (mc.currentScreen instanceof ReplayManagerScreen || Replay.active != null) {
-            return;
-        }
-        mc.displayGuiScreen(new ReplayManagerScreen(mc.currentScreen));
+    /** Back from the viewer or a render: the manager of the recording's kind, with it selected. */
+    static void reopenOn(File recording) {
+        Library.Kind k = Library.kindOf(recording);
+        Minecraft.getMinecraft().displayGuiScreen(new ReplayManagerScreen(k == null ? Library.Kind.RECORDINGS : k, recording));
     }
 
     private void reload(String keepName) {
         files.clear();
-        File[] all = dir().listFiles();
-        if (all != null) {
-            for (File f : all) {
-                if (f.isFile() && f.getName().endsWith(".sfr")) {
-                    files.add(f);
-                }
-            }
-        }
-        Collections.sort(files, new Comparator<File>() {
-            @Override
-            public int compare(File a, File b) {
-                return Long.compare(b.lastModified(), a.lastModified());
-            }
-        });
+        files.addAll(Library.list(kind));
         selected = -1;
         if (keepName != null) {
             for (int i = 0; i < files.size(); i++) {
@@ -107,6 +92,11 @@ final class ReplayManagerScreen extends GuiScreen {
         buttonList.add(new GuiButton(DONE, width / 2 + 2, height - 28, 100, 20, "Done"));
         list = new ReplayList();
         list.registerScrollButtons(7, 8);
+        if (!scrolledToSelection && selected > 0) {
+            // opened on an entry from the settings page: bring it into view
+            list.scrollBy(selected * 26 - (height - 142) / 2); // the list spans y 38 to height - 104
+        }
+        scrolledToSelection = true;
         updateButtons();
     }
 
@@ -124,25 +114,12 @@ final class ReplayManagerScreen extends GuiScreen {
     }
 
     private static String baseName(File f) {
-        return f.getName().replaceAll("\\.sfr$", "");
+        return Library.baseName(f);
     }
 
     /** The mp4 files and PNG folders a recording's renders produced. */
     private static List<File> videosOf(File f) {
-        List<File> out = new ArrayList<File>();
-        String base = baseName(f);
-        File[] all = f.getParentFile().listFiles();
-        if (all != null) {
-            for (File v : all) {
-                String n = v.getName();
-                boolean mp4 = v.isFile() && (n.equals(base + ".mp4") || n.matches(java.util.regex.Pattern.quote(base) + "-\\d+\\.mp4"));
-                boolean png = v.isDirectory() && n.matches(java.util.regex.Pattern.quote(base) + "(-\\d+)?-frames");
-                if (mp4 || png) {
-                    out.add(v);
-                }
-            }
-        }
-        return out;
+        return Library.videosOf(f);
     }
 
     private static long sizeOf(File f) {
@@ -244,38 +221,30 @@ final class ReplayManagerScreen extends GuiScreen {
                 openFolder();
                 break;
             case DONE:
-                mc.displayGuiScreen(parent);
+                back();
                 break;
             default:
                 break;
         }
     }
 
+    /** Opens this kind's videos folder (that is what people look for; the recordings themselves are data). */
     private void openFolder() {
-        File d = dir();
-        d.mkdirs();
-        try {
-            if (java.awt.Desktop.isDesktopSupported()) {
-                java.awt.Desktop.getDesktop().open(d);
-                return;
-            }
-        } catch (Throwable ignored) {
-            // fall through
-        }
-        try {
-            String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
-            String[] cmd = os.contains("win") ? new String[]{"explorer", d.getAbsolutePath()}
-                    : os.contains("mac") ? new String[]{"open", d.getAbsolutePath()} : new String[]{"xdg-open", d.getAbsolutePath()};
-            new ProcessBuilder(cmd).start();
-        } catch (Throwable t) {
+        File d = Library.videos(kind);
+        if (!Library.openFolder(d)) {
             status = "Could not open the folder: " + d.getAbsolutePath();
         }
+    }
+
+    /** Done and Esc: back to the Aurender settings page. */
+    private void back() {
+        AurenderConfig.openPage();
     }
 
     @Override
     protected void keyTyped(char c, int key) {
         if (key == Keyboard.KEY_ESCAPE) {
-            mc.displayGuiScreen(parent);
+            back();
             return;
         }
         if (key == Keyboard.KEY_DELETE && current() != null) {
@@ -314,11 +283,11 @@ final class ReplayManagerScreen extends GuiScreen {
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         updateButtons();
         list.drawScreen(mouseX, mouseY, partialTicks);
-        drawCenteredString(fontRendererObj, "Aurender Replays", width / 2, 12, 0xFFFFFF);
+        drawCenteredString(fontRendererObj, "Aurender " + kind.title, width / 2, 12, 0xFFFFFF);
         String where = dir().getPath();
-        drawCenteredString(fontRendererObj, files.size() + " recording" + (files.size() == 1 ? "" : "s") + " in " + where, width / 2, 24, 0xA0A0A0);
+        drawCenteredString(fontRendererObj, files.size() + " " + kind.noun + (files.size() == 1 ? "" : "s") + " in " + where, width / 2, 24, 0xA0A0A0);
         if (files.isEmpty()) {
-            drawCenteredString(fontRendererObj, "No recordings yet. Press the start key in a world, then stop it to save one.", width / 2, height / 2 - 20, 0xC0C0C0);
+            drawCenteredString(fontRendererObj, kind.emptyMessage, width / 2, height / 2 - 20, 0xC0C0C0);
         }
         File f = current();
         int y = height - 98;
@@ -333,7 +302,7 @@ final class ReplayManagerScreen extends GuiScreen {
                 vs += sizeOf(v);
             }
             drawString(fontRendererObj, trim(baseName(f) + "  -  " + (info == null ? "" : info), width - 20), 10, y, 0xFFFFFF);
-            drawString(fontRendererObj, "Recording " + bytes(f.length()) + ", " + vids.size() + " rendered video" + (vids.size() == 1 ? "" : "s")
+            drawString(fontRendererObj, (kind == Library.Kind.REPLAYS ? "Replay " : "Recording ") + bytes(f.length()) + ", " + vids.size() + " rendered video" + (vids.size() == 1 ? "" : "s")
                     + (vids.isEmpty() ? "" : " (" + bytes(vs) + ")"), 10, y + 11, 0xA0A0A0);
             RenderRange rr = RenderRange.load(f);
             drawString(fontRendererObj, rr.isSet() ? "Render range " + RenderRange.format(rr.start) + " - " + RenderRange.format(rr.end)
@@ -535,20 +504,13 @@ final class ReplayManagerScreen extends GuiScreen {
             if (rangeFile.exists()) {
                 rangeFile.renameTo(RenderRange.file(target));
             }
-            File[] all = dir.listFiles();
-            if (all != null) {
-                for (File v : all) {
-                    String n = v.getName();
-                    if (n.equals(old + ".mp4") || n.matches(java.util.regex.Pattern.quote(old) + "-\\d+\\.mp4")
-                            || n.matches(java.util.regex.Pattern.quote(old) + "(-\\d+)?-frames")) {
-                        File to = new File(dir, name + n.substring(old.length()));
-                        if (!to.exists()) {
-                            v.renameTo(to);
-                        }
-                    }
+            for (File v : Library.videosOf(file)) {
+                File to = new File(v.getParentFile(), name + v.getName().substring(old.length()));
+                if (!to.exists()) {
+                    v.renameTo(to);
                 }
             }
-            File logs = new File(dir, "logs");
+            File logs = Library.logs();
             for (String kind : new String[]{"record-", "render-"}) {
                 File l = new File(logs, kind + old + ".log");
                 if (l.exists()) {
@@ -612,8 +574,8 @@ final class ReplayManagerScreen extends GuiScreen {
             file.delete();
             LiveCapture.liveFile(file).delete();
             RenderRange.file(file).delete();
-            new File(new File(file.getParentFile(), "logs"), "record-" + baseName(file) + ".log").delete();
-            new File(new File(file.getParentFile(), "logs"), "render-" + baseName(file) + ".log").delete();
+            new File(Library.logs(), "record-" + baseName(file) + ".log").delete();
+            new File(Library.logs(), "render-" + baseName(file) + ".log").delete();
             if (b.id == 1) {
                 for (File v : videos) {
                     deleteTree(v);

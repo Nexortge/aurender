@@ -8,6 +8,9 @@
   "entrypoints": {
     "client": [
       "dev.subframe.SubFrameMod"
+    ],
+    "oneconfig:config": [
+      "dev.subframe.AurenderConfigEntry"
     ]
   },
   "mixins": [
@@ -15,7 +18,8 @@
   ],
   "depends": {
     "fabricloader": ">=0.14.21",
-    "minecraft": "1.8.9"
+    "minecraft": "1.8.9",
+    "oneconfig": "*"
   },
   "license": "GPL-3.0-or-later",
   "authors": [

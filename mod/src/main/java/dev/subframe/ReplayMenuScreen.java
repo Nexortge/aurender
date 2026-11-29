@@ -284,7 +284,7 @@ final class ReplayMenuScreen extends GuiScreen {
             kind = "video";
         }
         long bytes = (long) (frames * (double) w * h * bytesPerPixel);
-        java.io.File dir = new java.io.File(net.minecraft.client.Minecraft.getMinecraft().mcDataDir, SubFrameMod.MOD_ID);
+        java.io.File dir = Library.root();
         long free = (dir.isDirectory() ? dir : dir.getParentFile()).getUsableSpace();
         boolean big = fps > 1000 || bytes > (5L << 30) || (free > 0 && bytes > free / 2);
         if (!big) {
