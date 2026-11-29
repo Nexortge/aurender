@@ -18,7 +18,7 @@ import java.util.regex.Pattern;
  * Where Aurender keeps things, in the game folder:
  * <pre>
  * aurender/                 temp and spool files, logs/, selftest.properties
- * aurender/recordings/files/   recordings (rec-*.sfr, plus their .range/.live side files)
+ * aurender/recordings/files/   recordings (rec-*.sfr, plus their .range/.live/.obs side files and OBS files, see ObsFiles)
  * aurender/recordings/videos/  videos rendered from them
  * aurender/replays/files/      replays (short clips from the save-replay key)
  * aurender/replays/videos/     videos rendered from them
@@ -166,13 +166,19 @@ final class Library {
         return seconds == null || seconds < 0 ? name : name + " - " + length(seconds);
     }
 
-    /** The details under a selected list entry: "rec-20261129-105652.sfr  ·  1.2 MB  ·  12s  ·  saved 29 Nov 2026 10:57". */
+    /**
+     * The details under a selected list entry: "rec-20261129-105652.sfr  ·  1.2 MB  ·  12s  ·  saved 29 Nov 2026 10:57",
+     * then "  ·  OBS audio" when it has an OBS file.
+     */
     static String details(File file, Long seconds) {
         StringBuilder b = new StringBuilder(file.getName()).append("  \u00b7  ").append(ReplayManagerScreen.bytes(file.length()));
         if (seconds != null && seconds >= 0) {
             b.append("  \u00b7  ").append(length(seconds));
         }
         b.append("  \u00b7  saved ").append(new SimpleDateFormat("d MMM yyyy HH:mm", Locale.ENGLISH).format(new Date(file.lastModified())));
+        if (ObsFiles.obsFile(file) != null) {
+            b.append("  \u00b7  OBS audio");
+        }
         return b.toString();
     }
 

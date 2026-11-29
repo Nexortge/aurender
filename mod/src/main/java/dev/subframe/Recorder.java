@@ -103,6 +103,8 @@ final class Recorder {
         final boolean byPlayer;
         final long startT;
         final int startTick;
+        /** Its OBS recording, when OBS drives recordings (else null). */
+        Obs.Link obs;
         int frames, particles, gapsOver33, gapsOver100;
         long lastFrameNs, maxGapNs;
 
@@ -143,6 +145,7 @@ final class Recorder {
             Determinism.active = true;
             active = r;
             SubFrameMod.LOG.info("Aurender is listening (not recording). Press the start key to record.");
+            Obs.onJoin();
         } catch (Exception e) {
             SubFrameMod.LOG.error("Could not start the packet spool", e);
         }
@@ -164,6 +167,7 @@ final class Recorder {
             }
             r.streaming = false;
         }
+        Obs.onLeave(); // after the recording's OBS stop, which is queued before it
         long deadline = System.currentTimeMillis() + 60000;
         List<Thread> running;
         synchronized (r.assemblers) {
@@ -272,6 +276,8 @@ final class Recorder {
                 // the recording's first frame needs the player where it is right now, not at the end of the tick
                 snapshot();
             }
+            // only once the recording surely runs: a failed start must not leave OBS recording with no owner
+            current.obs = Obs.startRecording(current.file);
             if (quiet) {
                 SubFrameMod.LOG.info("Recording started (auto-split): " + current.file.getName());
             } else {
@@ -303,9 +309,11 @@ final class Recorder {
             if (byKey) {
                 chat("Recording stopped. It was shorter than the minimum game time, so it was not saved.");
             }
+            Obs.stopRecording(t.obs, false);
             updateStream();
             return;
         }
+        Obs.stopRecording(t.obs, true);
         writeTakeLog(t, to);
         TakeStore.Window w = store.open(recordingFrom(t, to), to);
         updateStream();
@@ -346,10 +354,16 @@ final class Recorder {
         File out = freshFile(Library.Kind.REPLAYS, "replay-");
         TakeStore.Window w = store.open(from, to);
         SubFrameMod.LOG.info("Saving replay " + out.getName() + " (" + SubFrameMod.replaySeconds + " s)");
+        // OBS saves its replay buffer meanwhile; the sound waits for both, so it isn't in OBS's audio
+        final Obs.ReplaySave obs = Obs.saveReplayBuffer();
         assemble(out, w, new Done() {
             public void saved(File f) {
                 SubFrameMod.LOG.info("Saved replay " + f.getName());
-                ReplaySounds.saved();
+                if (obs == null || obs.finish(f)) {
+                    ReplaySounds.saved();
+                } else {
+                    ReplaySounds.failed();
+                }
             }
 
             public void failed(Exception e) {

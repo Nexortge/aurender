@@ -504,6 +504,7 @@ final class ReplayManagerScreen extends GuiScreen {
             if (rangeFile.exists()) {
                 rangeFile.renameTo(RenderRange.file(target));
             }
+            ObsFiles.renamed(file, target);
             for (File v : Library.videosOf(file)) {
                 File to = new File(v.getParentFile(), name + v.getName().substring(old.length()));
                 if (!to.exists()) {
@@ -540,11 +541,14 @@ final class ReplayManagerScreen extends GuiScreen {
         private final ReplayManagerScreen back;
         private final File file;
         private final List<File> videos;
+        /** Its OBS file, or null. */
+        private final File obs;
 
         DeleteScreen(ReplayManagerScreen back, File file) {
             this.back = back;
             this.file = file;
             this.videos = videosOf(file);
+            this.obs = ObsFiles.obsFile(file);
         }
 
         @Override
@@ -571,6 +575,7 @@ final class ReplayManagerScreen extends GuiScreen {
                 mc.displayGuiScreen(back);
                 return;
             }
+            ObsFiles.deleted(file); // first: it reads the sidecar next to the recording
             file.delete();
             LiveCapture.liveFile(file).delete();
             RenderRange.file(file).delete();
@@ -603,7 +608,7 @@ final class ReplayManagerScreen extends GuiScreen {
             for (File v : videos) {
                 vs += sizeOf(v);
             }
-            drawCenteredString(fontRendererObj, "Recording " + bytes(file.length())
+            drawCenteredString(fontRendererObj, "Recording " + bytes(file.length()) + (obs != null ? ", OBS file " + bytes(obs.length()) : "")
                     + (videos.isEmpty() ? ", no rendered videos" : ", " + videos.size() + " rendered video(s) " + bytes(vs)), width / 2, height / 2 - 24, 0xA0A0A0);
             drawCenteredString(fontRendererObj, "This cannot be undone.", width / 2, height / 2 - 10, 0xFF7777);
             super.drawScreen(mouseX, mouseY, partialTicks);
