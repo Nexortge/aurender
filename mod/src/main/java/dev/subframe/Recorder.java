@@ -830,6 +830,45 @@ final class Recorder {
         });
     }
 
+    /**
+     * The client changed a block itself: placing, breaking, opening a door. It shows that at once and the server
+     * confirms it a ping later, but a recording only had the server's packet, so the player's own blocks showed up
+     * late. The change goes into the packets now, as a block-change packet; the server's later one changes nothing
+     * (or puts the block back, as it did live, when the server refused).
+     */
+    void predictedBlock(net.minecraft.world.World world, net.minecraft.util.BlockPos pos) {
+        try {
+            packet(new net.minecraft.network.play.server.S23PacketBlockChange(world, pos));
+        } catch (Throwable t) {
+            SubFrameMod.LOG.error("Recording a block the player changed failed", t);
+        }
+    }
+
+    private net.minecraft.util.BlockPos lastBreakPos;
+    private int lastBreakProgress = Integer.MIN_VALUE;
+
+    /**
+     * The crack on the block the player is mining. The client draws it itself and the server never sends it back
+     * to the miner, so it was missing from replays (also OverflowAnimations' 1.7 "hit while using"). It goes into
+     * the packets as the block-break-animation packet other players' cracks arrive in, whenever it changes.
+     */
+    void breakProgress(int breakerId, net.minecraft.util.BlockPos pos, int progress) {
+        EntityPlayerSP p = Minecraft.getMinecraft().thePlayer;
+        if (p == null || breakerId != p.getEntityId() || pos == null) {
+            return;
+        }
+        if (progress == lastBreakProgress && pos.equals(lastBreakPos)) {
+            return;
+        }
+        lastBreakPos = new net.minecraft.util.BlockPos(pos);
+        lastBreakProgress = progress;
+        try {
+            packet(new net.minecraft.network.play.server.S25PacketBlockBreakAnim(breakerId, lastBreakPos, progress));
+        } catch (Throwable t) {
+            SubFrameMod.LOG.error("Recording the mining crack failed", t);
+        }
+    }
+
     /** Window id of the container (chest, furnace, ...) open in the live game; 0 = none. */
     private int liveWindow;
     /** The player's own inventory screen is open in the live game. */

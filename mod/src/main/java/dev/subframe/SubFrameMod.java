@@ -148,8 +148,43 @@ public final class SubFrameMod implements ClientModInitializer {
         }
     }
 
+    /**
+     * Inside the client's own place / break / use (PlayerControllerMP), where it changes blocks before the server
+     * says so. Client thread only; reset every tick in case an exception skipped the end.
+     */
+    private static int predicting;
+
+    public static void predicting(boolean start) {
+        predicting = Math.max(0, predicting + (start ? 1 : -1));
+    }
+
+    /** A block changed in the client's world: recorded when the client did it itself (see {@link #predicting}). */
+    public static void onClientBlockSet(World world, net.minecraft.util.BlockPos pos) {
+        try {
+            Recorder r = Recorder.active;
+            if (predicting > 0 && r != null) {
+                r.predictedBlock(world, pos);
+            }
+        } catch (Throwable t) {
+            problem("onClientBlockSet", t);
+        }
+    }
+
+    /** A block's crack changed in the client's world (the player's own mining is only ever drawn by the client). */
+    public static void onBreakProgress(int breakerId, net.minecraft.util.BlockPos pos, int progress) {
+        try {
+            Recorder r = Recorder.active;
+            if (r != null) {
+                r.breakProgress(breakerId, pos, progress);
+            }
+        } catch (Throwable t) {
+            problem("onBreakProgress", t);
+        }
+    }
+
     public static void onClientTickStart() {
         try {
+            predicting = 0;
             lastBeat = System.nanoTime();
             Recorder recorder = Recorder.active;
             if (recorder != null) {
