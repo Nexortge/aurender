@@ -2,10 +2,10 @@ package dev.aurender.mixin;
 
 import dev.aurender.LiveLook;
 import net.minecraft.client.renderer.EntityRenderer;
-import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Slice;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -36,16 +36,19 @@ abstract class EntityRendererLookMixin {
         LiveLook.afterWorld();
     }
 
-    /** The second read of currentScreen is the "is there a screen to draw over the frame?" check. */
+    /**
+     * After the HUD the game closes the "gui" profiler section, then checks for a screen to draw over the frame: the
+     * viewer's screen goes back right there. (A field-read target was tried first; its remapped name came out unusable.)
+     */
     @Inject(method = "updateCameraAndRender",
-            at = @At(value = "FIELD", target = "Lnet/minecraft/client/Minecraft;currentScreen:Lnet/minecraft/client/gui/GuiScreen;",
-                    opcode = Opcodes.GETFIELD, ordinal = 1), require = 0)
+            slice = @Slice(from = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/GuiIngame;renderGameOverlay(F)V")),
+            at = @At(value = "INVOKE", target = "Lnet/minecraft/profiler/Profiler;endSection()V", ordinal = 0), require = 0)
     private void aurender$beforeScreen(float partialTicks, long nanoTime, CallbackInfo ci) {
         LiveLook.beforeScreen();
     }
 
     @Inject(method = "updateCameraAndRender", at = @At("RETURN"))
     private void aurender$afterDraw(float partialTicks, long nanoTime, CallbackInfo ci) {
-        LiveLook.afterDraw();
+        LiveLook.afterDraw(partialTicks);
     }
 }

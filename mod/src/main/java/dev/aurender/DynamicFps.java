@@ -20,6 +20,11 @@ final class DynamicFps {
     private DynamicFps() {
     }
 
+    /** True while Aurender has Dynamic FPS switched off (its "disabled" notice is hidden then). */
+    static boolean pausedByUs() {
+        return pausedByUs;
+    }
+
     /** Switches Dynamic FPS off unless the player already did. */
     static void pause() {
         if (pausedByUs) {

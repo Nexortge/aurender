@@ -3,7 +3,9 @@ package dev.aurender;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
 import net.minecraft.client.gui.GuiScreen;
+import net.minecraft.client.gui.ScaledResolution;
 import net.minecraft.item.ItemStack;
+import org.lwjgl.input.Mouse;
 
 /**
  * The hooks into the game's drawing that the live look needs. While playing: the final FOV each frame, for the
@@ -94,16 +96,29 @@ public final class LiveLook {
 
     /**
      * End of the frame's drawing, while the game's framebuffer is still bound: the finished live picture for the diff
-     * test, and a screen still put aside (a client that skips the screen check) comes back.
+     * test. A screen still put aside (the hook before the screen check did not hook in) comes back, and since the game
+     * skipped drawing it, it is drawn here, the way the game would have.
      */
-    public static void afterDraw() {
+    public static void afterDraw(float partialTicks) {
         LiveCapture.frameFinished();
-        if (hidden != null) {
-            if (!restoreMissed) {
-                restoreMissed = true;
-                AurenderMod.LOG.warn("[viewer] the screen check after the HUD was not reached; the viewer screen is put back at the end of each frame");
-            }
-            beforeScreen();
+        GuiScreen screen = hidden;
+        if (screen == null) {
+            return;
+        }
+        if (!restoreMissed) {
+            restoreMissed = true;
+            AurenderMod.LOG.warn("[viewer] the screen check after the HUD was not reached; the viewer screen is drawn at the end of each frame");
+        }
+        beforeScreen();
+        Minecraft mc = Minecraft.getMinecraft();
+        try {
+            ScaledResolution sr = new ScaledResolution(mc);
+            int mouseX = Mouse.getX() * sr.getScaledWidth() / mc.displayWidth;
+            int mouseY = sr.getScaledHeight() - Mouse.getY() * sr.getScaledHeight() / mc.displayHeight - 1;
+            mc.entityRenderer.setupOverlayRendering();
+            screen.drawScreen(mouseX, mouseY, partialTicks);
+        } catch (Throwable t) {
+            AurenderMod.problem("drawing the viewer screen", t);
         }
     }
 

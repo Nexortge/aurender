@@ -318,6 +318,11 @@ public final class AurenderMod implements ClientModInitializer {
         }
     }
 
+    /** Aurender switched Dynamic FPS off (for a replay or a test): its "disabled" notice is not drawn. */
+    public static boolean dynamicFpsPausedByAurender() {
+        return DynamicFps.pausedByUs();
+    }
+
     /** This game is a replay editor render (it must not save the player's options). */
     public static boolean inRenderJob() {
         return RenderJob.active();

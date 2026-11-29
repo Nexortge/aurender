@@ -23,7 +23,8 @@
     "LookChatMixin",
     "LookOptionsMixin",
     "EntityRendererLookMixin",
-    "EntityPlayerAccessor"
+    "EntityPlayerAccessor",
+    "DynamicFpsNoticeMixin"
   ],
   "injectors": {
     "defaultRequire": 1
