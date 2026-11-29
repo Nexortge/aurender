@@ -1,49 +1,91 @@
-# hfr-replay (working title)
+# Aurender
 
-A Minecraft 1.8.9 (Ornithe) mod that **records your game as data instead of video**, then
-**renders it afterwards to a video at any frame rate** (600, 1000, 2000+ fps), made of real
-game frames. You then feed that video to Interpolini for blending/color, with interpolation off.
+A Minecraft 1.8.9 mod that records your gameplay **as data instead of video**, then renders it afterwards into a
+video at almost any frame rate (60, 600, 960 fps and up), made of real game frames. Nothing has to be guessed
+between frames, so fast flicks and arm swings stay sharp. That makes the videos a good source for frame blending
+or slow motion in a video editor.
 
-> Name: **Aurender**. Status (2026-11-29): **We now build on luka's SubFrame (GPLv3) instead of starting from scratch.** Current plan: [docs/09-fork-plan.md](docs/09-fork-plan.md). Analysis: [docs/08-luka-subframe.md](docs/08-luka-subframe.md). Code: `mod/` (builds, unmodified so far).
+> **Aurender is a modified version of [SubFrame](https://github.com/lukalul/luka-client/tree/main/subframe-ornithe)
+> by the luka contributors. It is not the official luka, and it is not affiliated with or endorsed by luka.**
+> See [Credits and license](#credits-and-license).
 
-## Why
+Status: early and in active development. It works, but things will change.
 
-Recording with OBS limits you to what OBS + the encoder can capture live, and anything
-Interpolini has to *invent* between frames (fast flicks, the arm swing, hitbox lines) comes out
-ghosty or noisy. If the game itself renders every frame afterwards, there is nothing to invent.
+## What it does
 
-## What it should do (the wishlist)
+- **Record:** press **F6** in a world to start recording and **F7** to stop. A small REC mark shows while
+  recording. Auto-record can start a recording for you when you join a world.
+- **Watch:** open a recording in the viewer to look around it with a free camera and pick the part you want.
+- **Render:** turn a recording into a video at the frame rate and resolution you choose. Encoding uses ffmpeg, on
+  the GPU when it can (NVIDIA NVENC, AMD/Intel VAAPI) and on the CPU otherwise. Exporting PNG frames works too.
+- **Settings page:** everything lives in the OneConfig menu (**Right Shift → Mods → Utility → Aurender**):
+  - **Settings:** recording options, the start/stop keys, and advanced encoder options.
+  - **Recordings** and **Replays:** your files, newest first. Click one to see its details, double-click (or press
+    Open) to watch, render, rename or delete it.
 
-- Always recording in the background, very cheaply.
-- Press a clip key → save **the last ~20–30 seconds** (like the OBS replay buffer).
-- The **same key press also tells OBS to save its replay buffer**, so you get desktop audio,
-  Discord and mic for that clip.
-- A simple in-game screen: **pick a clip → set fps/resolution/quality → drag start/end on a
-  timeline (frame accurate) → Render.** Out comes a video with OBS's audio lined up.
-- No free camera, no replay viewer. Only "select, trim, render".
+Planned: a save-replay key that keeps the last ~20 seconds (like OBS's replay buffer) and grabs OBS's audio with
+it, and a simpler render screen with a frame-accurate trim.
 
-## Read in this order
+## Requirements
 
-| File | What's in it |
-|---|---|
-| [docs/01-what-we-found.md](docs/01-what-we-found.md) | Everything we figured out tonight: duplicate frames, the 360 Hz limit, the OBS capture hook, Interpolini settings, the arm-swing and flick ghosting, framejob, luka. Also **every change made to your system and how to undo it.** |
-| [docs/02-quick-test-obs-840fps.md](docs/02-quick-test-obs-840fps.md) | A no-code test to do first: can OBS record 840 fps directly now? |
-| [docs/03-design.md](docs/03-design.md) | How the mod works, in detail: recording, clip saving, file format, sizes, rendering, OBS/audio, the render screen, risks. |
-| [docs/04-roadmap.md](docs/04-roadmap.md) | Build order in small phases, each with a clear "done when". |
-| [docs/05-linux-dev-setup.md](docs/05-linux-dev-setup.md) | **Beginner-friendly** guide to coding on Linux / Bazzite for this project. Start here before writing code. |
-| [docs/06-glossary.md](docs/06-glossary.md) | Every jargon word used in these docs, explained. |
-| [docs/07-open-questions.md](docs/07-open-questions.md) | Things we don't know yet and how to find out. |
-| [docs/08-luka-subframe.md](docs/08-luka-subframe.md) | **luka's SubFrame replay system analysed: it already does this.** |
-| [docs/09-fork-plan.md](docs/09-fork-plan.md) | **Current plan:** our own version of SubFrame. Build steps, license rules, work order. |
+- Minecraft **1.8.9** with the **[Ornithe](https://ornithemc.net/)** Fabric loader
+- **[OneConfig](https://polyfrost.org/projects/oneconfig/)** 1.9.5 or newer
+- **[Fabric Language Kotlin](https://modrinth.com/mod/fabric-language-kotlin)** 1.14.2 or newer
+- **Java 21** or newer
+- **[ffmpeg](https://ffmpeg.org/)** on your PATH to render videos (or set its path on the settings page)
 
-## Key facts about your setup (so nobody has to rediscover them)
+The [OneClient](https://polyfrost.org/projects/oneclient/) launcher ships all of the mods above and is what
+Aurender is tested on.
 
-- OS: **Bazzite 45 (KDE, Wayland, NVIDIA open driver)**, GPU **RTX 5070 Ti**.
-- Main monitor **DP-5: 1920×1080 @ 359.93 Hz**; second monitor DP-4: 3440×1440 @ 144 Hz.
-- Minecraft: **OneClient** (AppImage at `~/AppImages/oneclient.appimage`), instance
-  **"1.8.9 Fabric" = Ornithe loader 0.20.1, Minecraft 1.8.9, Java 25 (Microsoft JDK 25.0.5.1)**.
-  Instance folder: `~/.local/share/Polyfrost/OneClient/clusters/1.8.9 Fabric/`.
-- OBS: **Flatpak** (`com.obsproject.Studio`), recording **420 fps, HEVC, NVENC, CQP 22**,
-  now capturing via **obs-vkcapture "Game Capture"** (see docs/01).
-- Interpolini 0.1.36 at `~/Apps/interpolini/`, your profile is **`blehhreal`**.
-- Recordings land in `~/Videos/` as `Replay YYYY-MM-DD HH-MM-SS.mp4`.
+## Install
+
+1. Download `aurender-<version>.jar` (or build it, see below).
+2. Put it in your instance's `mods` folder, next to OneConfig and Fabric Language Kotlin.
+3. Start the game and open the OneConfig menu with Right Shift. Aurender is under **Mods → Utility**.
+
+## Where your files go
+
+Recordings and videos are kept in the game folder:
+
+```
+aurender/
+  recordings/files/    your recordings (.sfr)
+  recordings/videos/   videos rendered from them
+  replays/files/       short replays (from the upcoming save-replay key)
+  replays/videos/      videos rendered from them
+  logs/                a log per recording and per render
+```
+
+Settings are in `config/aurender.properties`. The settings page reads and writes that file, so you can also edit
+it by hand; a few rarely needed options (blending, debug options, raw encoder arguments) are only there.
+
+Watching and rendering load the recording as a world, so leave the world you're in first (the replay manager tells
+you when).
+
+## Build
+
+You need JDK 21.
+
+```bash
+cd mod
+./gradlew build
+```
+
+The mod jar is `mod/build/libs/aurender-<version>.jar` (not the `-sources` one). OneConfig, Kotlin and Compose are
+only used to compile; nothing from them is bundled.
+
+The code still uses SubFrame's `dev.subframe` package names on purpose, so changes from SubFrame can still be
+pulled in easily.
+
+## Credits and license
+
+Aurender is based on **SubFrame**, part of [luka-client](https://github.com/lukalul/luka-client) by the luka
+contributors. The original commits are kept in this repository's history. Every change since is in the git
+history too.
+
+Aurender is licensed like the original: **GPL-3.0-or-later with additional terms under section 7**. Read
+[mod/LICENSE](mod/LICENSE) and [mod/NOTICE](mod/NOTICE). In short: a version you share has to come with its source
+code, keep these notices, and, if you change it, use a different name and logo and say it's a modified version
+that isn't the official luka.
+
+Minecraft is a trademark of Mojang AB. Aurender is not affiliated with Mojang, Microsoft or Polyfrost.
