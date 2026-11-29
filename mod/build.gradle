@@ -37,7 +37,7 @@ configurations.configureEach {
         if (details.requested.group == 'org.lwjgl.lwjgl' &&
                 details.requested.version == '2.9.4+legacyfabric.15') {
             details.useVersion '2.9.3'
-            details.because 'Use the Maven Central LWJGL 2 build; SubFrame must not require legacy-lwjgl3'
+            details.because 'Use the Maven Central LWJGL 2 build; Aurender must not require legacy-lwjgl3'
         }
     }
 }

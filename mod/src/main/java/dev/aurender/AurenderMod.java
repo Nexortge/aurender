@@ -1,0 +1,586 @@
+package dev.aurender;
+
+import net.fabricmc.api.ClientModInitializer;
+import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.particle.EffectRenderer;
+import net.minecraft.network.NetworkManager;
+import net.minecraft.entity.Entity;
+import net.minecraft.world.World;
+import org.apache.logging.log4j.LogManager;
+import org.apache.logging.log4j.Logger;
+import org.lwjgl.input.Keyboard;
+
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.util.Properties;
+
+/** Fabric/Ornithe entrypoint and guarded bridge used by the mixin platform hooks. */
+public final class AurenderMod implements ClientModInitializer {
+    public static final String MOD_ID = "aurender";
+    static final Logger LOG = LogManager.getLogger("Aurender");
+
+    static int gpuQp = 17;
+    static boolean crosshairOverlay = true;
+    /** High-fps (over H.264's limit) GPU exports use HEVC; true = lossless 4:4:4 (big files), false = quality-targeted 10-bit. */
+    static boolean hevcLossless = true;
+    static int clientMenuKey = Keyboard.KEY_RSHIFT;
+    static volatile long lastBeat;
+    static int outputFps = 60;
+    static int subframes = 16;
+    /** Intensity of the in-mod frame blending: how many output frame intervals each frame's subframes span (0.05 to 2). */
+    static double shutter = 0.5;
+    /** How the subframes of one frame are weighted (BlendPlan.WEIGHTINGS). */
+    static String weighting = "equal";
+    static int warmupFrames = 60;
+    static boolean exportVideo = true;
+    static boolean blend = true;
+    static boolean outputPng;
+    static int maxSeconds;
+    /** A recording stops and saves itself after this many minutes (a forgotten one can't fill the disk); 0 = never. */
+    static int maxRecordMinutes = 60;
+    static String rawEncoderArgs = Encoders.CPU_RAW;
+    static boolean useRecordedSettings;
+    static boolean asyncReadback = true;
+    static boolean disableVignette;
+    static boolean autoRecord;
+    /** At the max recording length, keep recording and keep only the last max length instead of stopping. */
+    static boolean rollingRecording;
+    /** Every world change ends the recording and starts the next one. */
+    static boolean autoSplit = true;
+    /** Recordings Aurender started by itself that are shorter than this are thrown away. */
+    static int minGameSeconds = 60;
+    /** Keep the last replay length of play ready for the save-replay key. Off until the player turns it on. */
+    static boolean replayBuffer;
+    static int replaySeconds = 20;
+    /** The sound when a replay is saved (ReplaySounds.NAMES), and the volume of it and of the failure sound (0-100). */
+    static String savedSound = "pling";
+    static int soundVolume = 50;
+    static boolean showIndicator = true;
+    /** Chests and other containers the recorded player opened are drawn over the replay picture (and so in renders). */
+    static boolean showContainers = true;
+    static boolean captureLive = Boolean.getBoolean("aurender.diff");
+    static int liveStride = 8;
+    static String ffmpegPath = "ffmpeg";
+    static String encoderArgs = Encoders.CPU_BLENDED;
+    static String encoderMode = "auto";
+    /** Linux VAAPI render node for AMD/Intel GPU encoding; empty = the first /dev/dri/renderD* there is. */
+    static String vaapiDevice = "";
+    /** Recordings and replays get the game's sound (SoundCapture): four tracks, the mic one only with recordMic. */
+    static boolean recordSound = true;
+    static boolean recordMic = true;
+    /** Render size; 0 = the game window's size. Set in the replay menu (presets or typed), kept in aurender.properties. */
+    static int renderWidth, renderHeight;
+
+    // The start/stop recording keys are OneConfig keybinds on the settings page (AurenderConfig).
+
+    private static final java.util.Map<String, Integer> PROBLEMS = new java.util.HashMap<String, Integer>();
+    private static boolean effectRendererWarned;
+
+    @Override
+    public void onInitializeClient() {
+        try {
+            loadTestSettings();
+            loadConfig();
+            deleteStaleTemps();
+            if (SelfTest.enabled()) {
+                selfTest = new SelfTest();
+            }
+            LOG.info("Aurender initialized");
+        } catch (Throwable t) {
+            problem("initialize", t);
+        }
+    }
+
+    static void problem(String where, Throwable t) {
+        Integer n = PROBLEMS.get(where);
+        n = n == null ? 1 : n + 1;
+        PROBLEMS.put(where, n);
+        if (n <= 3) {
+            LOG.error("Aurender error in " + where + " (occurrence " + n + "), carrying on", t);
+        }
+        if (n == 1 && where.startsWith("onRender") && Replay.active != null) {
+            try {
+                Replay.abort();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static void onLoginSuccess(NetworkManager manager) {
+        try {
+            Recorder.start(manager);
+        } catch (Throwable t) {
+            problem("onConnect", t);
+        }
+    }
+
+    /**
+     * While a replay is shown or rendered: the frame rate the player had when it was recorded, at the moment being shown
+     * (luka's FPS counter shows this instead of the replay's own drawing speed). -1 otherwise.
+     */
+    public static int replayFps() {
+        try {
+            return Replay.recordedFps();
+        } catch (Throwable notReady) {
+            return -1;
+        }
+    }
+
+    /**
+     * The clock for the enchantment shine: the recorded time while a replay is shown or rendered, the game's wall clock
+     * otherwise. Vanilla scrolls the shine by {@code Minecraft.getSystemTime()}, which in a render runs at the render's
+     * speed instead of the video's, so at high frame rates the shine raced and jumped. luka's cbui uses this too.
+     */
+    public static long glintMillis() {
+        long t;
+        try {
+            t = Replay.shownMillis();
+        } catch (Throwable notReady) {
+            t = -1;
+        }
+        return t >= 0 ? t : net.minecraft.client.Minecraft.getSystemTime();
+    }
+
+    public static void onDisconnect() {
+        try {
+            Recorder.stop();
+        } catch (Throwable t) {
+            problem("onDisconnect", t);
+        }
+    }
+
+    /**
+     * Inside the client's own place / break / use (PlayerControllerMP), where it changes blocks before the server
+     * says so. Client thread only; reset every tick in case an exception skipped the end.
+     */
+    private static int predicting;
+
+    public static void predicting(boolean start) {
+        predicting = Math.max(0, predicting + (start ? 1 : -1));
+    }
+
+    /** A block changed in the client's world: recorded when the client did it itself (see {@link #predicting}). */
+    public static void onClientBlockSet(World world, net.minecraft.util.BlockPos pos) {
+        try {
+            Recorder r = Recorder.active;
+            if (predicting > 0 && r != null) {
+                r.predictedBlock(world, pos);
+            }
+        } catch (Throwable t) {
+            problem("onClientBlockSet", t);
+        }
+    }
+
+    /** A block's crack changed in the client's world (the player's own mining is only ever drawn by the client). */
+    public static void onBreakProgress(int breakerId, net.minecraft.util.BlockPos pos, int progress) {
+        try {
+            Recorder r = Recorder.active;
+            if (r != null) {
+                r.breakProgress(breakerId, pos, progress);
+            }
+        } catch (Throwable t) {
+            problem("onBreakProgress", t);
+        }
+    }
+
+    public static void onClientTickStart() {
+        try {
+            predicting = 0;
+            lastBeat = System.nanoTime();
+            Recorder recorder = Recorder.active;
+            if (recorder != null) {
+                recorder.onTickStart();
+            }
+        } catch (Throwable t) {
+            problem("onClientTickStart", t);
+        }
+    }
+
+    public static void onClientTickEnd() {
+        try {
+            lastBeat = System.nanoTime();
+            if (selfTest != null) {
+                selfTest.onTick();
+            }
+            RenderJob.tick();
+            RenderServer.tick();
+            Minecraft mc = Minecraft.getMinecraft();
+            if (mc.effectRenderer != null && !(mc.effectRenderer instanceof DeterministicEffectRenderer)) {
+                if (mc.effectRenderer.getClass() == EffectRenderer.class) {
+                    mc.effectRenderer = new DeterministicEffectRenderer(mc.theWorld, mc.getTextureManager());
+                } else if (!effectRendererWarned) {
+                    effectRendererWarned = true;
+                    LOG.warn("Another mod replaced the particle renderer; particle matching is disabled");
+                }
+            }
+            Recorder recorder = Recorder.active;
+            if (recorder != null) {
+                recorder.onTick();
+            }
+        } catch (Throwable t) {
+            problem("onClientTickEnd", t);
+        }
+    }
+
+    /** The loading screen is about to be drawn: the window exists (minimised at once for Linux renders). */
+    public static void onSplashScreen() {
+        HiddenWindow.poll();
+    }
+
+    public static void onRenderStart() {
+        HiddenWindow.poll();
+        try {
+            if (selfTest != null) {
+                selfTest.onRenderStart();
+            }
+            lastBeat = System.nanoTime();
+            Recorder recorder = Recorder.active;
+            if (recorder != null) {
+                recorder.onRenderStart();
+            }
+        } catch (Throwable t) {
+            problem("onRenderStart", t);
+        }
+    }
+
+    public static void onRenderEnd(float partialTick) {
+        try {
+            lastBeat = System.nanoTime();
+            Recorder recorder = Recorder.active;
+            if (recorder != null) {
+                recorder.onFrame(partialTick);
+            }
+            Replay replay = Replay.active;
+            if (replay != null) {
+                replay.onRenderEnd();
+            }
+        } catch (Throwable t) {
+            problem("onRenderEnd", t);
+        }
+    }
+
+    public static void renderIndicator() {
+        RecIndicator.render();
+    }
+
+    /** From the HUD hook: the container the recorded player has open, drawn over the replay picture. */
+    public static void drawRecordedContainer(float partialTick) {
+        Replay r = Replay.active;
+        if (r != null) {
+            r.drawRecordedContainer(partialTick);
+        }
+    }
+
+    private static long lastCrosshairProbe;
+
+    /** Replay diagnostics: once a second, whether the game asked to draw the crosshair and what it answered. */
+    public static void probeCrosshair(boolean visible) {
+        try {
+            if (Replay.active == null) return;
+            long now = System.currentTimeMillis();
+            if (now - lastCrosshairProbe < 1000) return;
+            lastCrosshairProbe = now;
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getMinecraft();
+            LOG.info("[crosshair-probe] showCrosshair=" + visible + " screen=" + (mc.currentScreen == null ? "none" : mc.currentScreen.getClass().getName())
+                    + " thirdPerson=" + mc.gameSettings.thirdPersonView + " hideGUI=" + mc.gameSettings.hideGUI
+                    + " spectator=" + (mc.playerController != null && mc.playerController.isSpectator()));
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean shouldCancelCrosshair() {
+        return CrosshairOverlay.shouldCancelVanilla() || lookHides("crosshair");
+    }
+
+    /** A replay editor render hides this (hud, hand, crosshair, chat, scoreboard, nametags): RenderLook, render jobs only. */
+    public static boolean lookHides(String what) {
+        if (!RenderJob.active()) {
+            return false;
+        }
+        switch (what) {
+            case "hud":
+                return RenderLook.hideHud;
+            case "hand":
+                return RenderLook.hideHand;
+            case "crosshair":
+                return RenderLook.hideCrosshair;
+            case "chat":
+                return RenderLook.hideChat;
+            case "scoreboard":
+                return RenderLook.hideScoreboard;
+            case "nametags":
+                return RenderLook.hideNametags;
+            default:
+                return false;
+        }
+    }
+
+    /** This game is a replay editor render (it must not save the player's options). */
+    public static boolean inRenderJob() {
+        return RenderJob.active();
+    }
+
+    public static void onEntityJoined(Entity entity, World world) {
+        Determinism.onEntityJoin(entity, world);
+    }
+
+    public static void onWorldLoaded(World world) {
+        Determinism.onWorldLoad(world);
+    }
+
+    private static void deleteStaleTemps() {
+        File[] files = Library.root().listFiles();
+        if (files != null) {
+            for (File file : files) {
+                if (file.getName().startsWith(".") && file.getName().endsWith(".tmp") && !file.delete()) {
+                    file.deleteOnExit();
+                }
+            }
+        }
+    }
+
+    static SelfTest selfTest;
+
+    /** Developer hook: <gameDir>/aurender/selftest.properties becomes system properties for the automated checks. */
+    private static void loadTestSettings() {
+        File f = new File(FabricLoader.getInstance().getGameDir().toFile(), MOD_ID + "/selftest.properties");
+        if (!f.isFile()) {
+            return;
+        }
+        try (FileInputStream in = new FileInputStream(f)) {
+            Properties p = new Properties();
+            p.load(in);
+            for (String k : p.stringPropertyNames()) {
+                System.setProperty(k, p.getProperty(k));
+            }
+            LOG.info("Loaded " + p.size() + " test settings from " + f.getName());
+        } catch (Exception e) {
+            LOG.warn("Could not read " + f, e);
+        }
+    }
+
+    private static void loadConfig() {
+        File file = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + ".properties").toFile();
+        Properties p = new Properties();
+        if (file.isFile()) {
+            try (FileInputStream in = new FileInputStream(file)) {
+                p.load(in);
+            } catch (Exception e) {
+                LOG.warn("Could not read " + file, e);
+            }
+        }
+        outputFps = integer(p, "outputFps", outputFps, 1, 1_000_000);
+        subframes = integer(p, "subframes", subframes, 1, 4096);
+        shutter = BlendPlan.clampIntensity(decimal(p, "shutter", shutter));
+        weighting = BlendPlan.normalizeName(p.getProperty("weighting", weighting));
+        warmupFrames = integer(p, "warmupFrames", warmupFrames, 0, 1000);
+        maxSeconds = integer(p, "maxSeconds", maxSeconds, 0, 100000);
+        maxRecordMinutes = integer(p, "maxRecordMinutes", maxRecordMinutes, 0, 1440);
+        gpuQp = integer(p, "gpuQuality", gpuQp, 1, 51);
+        liveStride = integer(p, "liveStride", liveStride, 1, 1000);
+        exportVideo = bool(p, "exportVideo", exportVideo);
+        blend = bool(p, "blend", blend);
+        outputPng = bool(p, "outputPng", outputPng);
+        useRecordedSettings = bool(p, "useRecordedSettings", useRecordedSettings);
+        asyncReadback = bool(p, "asyncReadback", asyncReadback);
+        autoRecord = bool(p, "autoRecord", autoRecord);
+        rollingRecording = bool(p, "rollingRecording", rollingRecording);
+        autoSplit = bool(p, "autoSplit", autoSplit);
+        minGameSeconds = integer(p, "minGameSeconds", minGameSeconds, 0, Integer.MAX_VALUE);
+        replayBuffer = bool(p, "replayBuffer", replayBuffer);
+        replaySeconds = integer(p, "replaySeconds", replaySeconds, 1, Integer.MAX_VALUE);
+        savedSound = ReplaySounds.nameAt(ReplaySounds.indexOf(p.getProperty("savedSound", savedSound)));
+        soundVolume = integer(p, "soundVolume", soundVolume, 0, 100);
+        crosshairOverlay = bool(p, "crosshairOverlay", crosshairOverlay);
+        hevcLossless = bool(p, "hevcLossless", hevcLossless);
+        showIndicator = bool(p, "showIndicator", showIndicator);
+        showContainers = bool(p, "showContainers", showContainers);
+        disableVignette = bool(p, "disableVignette", disableVignette);
+        captureLive = bool(p, "captureLive", captureLive) || Boolean.getBoolean("aurender.diff");
+        ffmpegPath = p.getProperty("ffmpegPath", ffmpegPath);
+        encoderArgs = System.getProperty("aurender.encoderArgs", p.getProperty("encoderArgs", encoderArgs)).replace('~', ' ');
+        rawEncoderArgs = System.getProperty("aurender.rawEncoderArgs", p.getProperty("rawEncoderArgs", rawEncoderArgs)).replace('~', ' ');
+        encoderMode = p.getProperty("encoder", encoderMode);
+        vaapiDevice = p.getProperty("vaapiDevice", vaapiDevice);
+        recordSound = bool(p, "recordSound", recordSound);
+        recordMic = bool(p, "recordMic", recordMic);
+        // the OBS link of step 3b is gone (Aurender records the sound itself); its settings go from the file too
+        for (String gone : new String[]{"obsEnabled", "obsPort", "obsPassword", "obsDriveRecordings"}) {
+            p.remove(gone);
+        }
+        renderWidth = integer(p, "renderWidth", 0, 0, 7680) / 2 * 2;
+        renderHeight = integer(p, "renderHeight", 0, 0, 4320) / 2 * 2;
+        if (renderWidth < 16 || renderHeight < 16) {
+            renderWidth = renderHeight = 0;
+        }
+
+        p.setProperty("outputFps", Integer.toString(outputFps));
+        p.setProperty("subframes", Integer.toString(subframes));
+        p.setProperty("shutter", Double.toString(shutter));
+        p.setProperty("weighting", weighting);
+        p.setProperty("warmupFrames", Integer.toString(warmupFrames));
+        p.setProperty("maxSeconds", Integer.toString(maxSeconds));
+        p.setProperty("maxRecordMinutes", Integer.toString(maxRecordMinutes));
+        p.setProperty("gpuQuality", Integer.toString(gpuQp));
+        p.setProperty("liveStride", Integer.toString(liveStride));
+        p.setProperty("exportVideo", Boolean.toString(exportVideo));
+        p.setProperty("blend", Boolean.toString(blend));
+        p.setProperty("outputPng", Boolean.toString(outputPng));
+        p.setProperty("useRecordedSettings", Boolean.toString(useRecordedSettings));
+        p.setProperty("asyncReadback", Boolean.toString(asyncReadback));
+        p.setProperty("autoRecord", Boolean.toString(autoRecord));
+        p.setProperty("rollingRecording", Boolean.toString(rollingRecording));
+        p.setProperty("autoSplit", Boolean.toString(autoSplit));
+        p.setProperty("minGameSeconds", Integer.toString(minGameSeconds));
+        p.setProperty("replayBuffer", Boolean.toString(replayBuffer));
+        p.setProperty("replaySeconds", Integer.toString(replaySeconds));
+        p.setProperty("savedSound", savedSound);
+        p.setProperty("soundVolume", Integer.toString(soundVolume));
+        p.setProperty("crosshairOverlay", Boolean.toString(crosshairOverlay));
+        p.setProperty("hevcLossless", Boolean.toString(hevcLossless));
+        p.setProperty("showIndicator", Boolean.toString(showIndicator));
+        p.setProperty("showContainers", Boolean.toString(showContainers));
+        p.setProperty("disableVignette", Boolean.toString(disableVignette));
+        p.setProperty("captureLive", Boolean.toString(captureLive));
+        p.setProperty("ffmpegPath", ffmpegPath);
+        p.setProperty("encoder", encoderMode);
+        p.setProperty("vaapiDevice", vaapiDevice);
+        p.setProperty("recordSound", Boolean.toString(recordSound));
+        p.setProperty("recordMic", Boolean.toString(recordMic));
+        p.setProperty("renderWidth", Integer.toString(renderWidth));
+        p.setProperty("renderHeight", Integer.toString(renderHeight));
+        p.setProperty("encoderArgs", encoderArgs);
+        p.setProperty("rawEncoderArgs", rawEncoderArgs);
+        file.getParentFile().mkdirs();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            p.store(out, "Aurender settings");
+        } catch (Exception e) {
+            LOG.warn("Could not write " + file, e);
+        }
+    }
+
+    /**
+     * The settings page changed one setting: apply it with the same bounds as {@link #loadConfig()} and save that key
+     * to aurender.properties (the file stays the settings; the page only mirrors it). Only that key is written, so
+     * export settings changed in the render menu for this session are neither saved nor reset. Returns the value
+     * as applied (clamped), for the page to show.
+     */
+    static String applySetting(String key, String value) {
+        Properties given = new Properties();
+        given.setProperty(key, value == null ? "" : value);
+        String applied;
+        switch (key) {
+            case "autoRecord":
+                autoRecord = bool(given, key, autoRecord);
+                applied = Boolean.toString(autoRecord);
+                break;
+            case "maxRecordMinutes":
+                maxRecordMinutes = integer(given, key, maxRecordMinutes, 0, 1440);
+                applied = Integer.toString(maxRecordMinutes);
+                break;
+            case "rollingRecording":
+                rollingRecording = bool(given, key, rollingRecording);
+                applied = Boolean.toString(rollingRecording);
+                break;
+            case "autoSplit":
+                autoSplit = bool(given, key, autoSplit);
+                applied = Boolean.toString(autoSplit);
+                break;
+            case "minGameSeconds":
+                minGameSeconds = integer(given, key, minGameSeconds, 0, Integer.MAX_VALUE);
+                applied = Integer.toString(minGameSeconds);
+                break;
+            case "replayBuffer":
+                replayBuffer = bool(given, key, replayBuffer);
+                applied = Boolean.toString(replayBuffer);
+                break;
+            case "replaySeconds":
+                replaySeconds = integer(given, key, replaySeconds, 1, Integer.MAX_VALUE);
+                applied = Integer.toString(replaySeconds);
+                break;
+            case "savedSound":
+                savedSound = ReplaySounds.nameAt(ReplaySounds.indexOf(given.getProperty(key)));
+                applied = savedSound;
+                break;
+            case "soundVolume":
+                soundVolume = integer(given, key, soundVolume, 0, 100);
+                applied = Integer.toString(soundVolume);
+                break;
+            case "showIndicator":
+                showIndicator = bool(given, key, showIndicator);
+                applied = Boolean.toString(showIndicator);
+                break;
+            case "showContainers":
+                showContainers = bool(given, key, showContainers);
+                applied = Boolean.toString(showContainers);
+                break;
+            case "ffmpegPath":
+                ffmpegPath = given.getProperty(key);
+                applied = ffmpegPath;
+                break;
+            case "vaapiDevice":
+                vaapiDevice = given.getProperty(key);
+                applied = vaapiDevice;
+                break;
+            case "warmupFrames":
+                warmupFrames = integer(given, key, warmupFrames, 0, 1000);
+                applied = Integer.toString(warmupFrames);
+                break;
+            case "asyncReadback":
+                asyncReadback = bool(given, key, asyncReadback);
+                applied = Boolean.toString(asyncReadback);
+                break;
+            case "recordSound":
+                recordSound = bool(given, key, recordSound);
+                applied = Boolean.toString(recordSound);
+                break;
+            case "recordMic":
+                recordMic = bool(given, key, recordMic);
+                applied = Boolean.toString(recordMic);
+                break;
+            default:
+                throw new IllegalArgumentException("not a settings page setting: " + key);
+        }
+        File file = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + ".properties").toFile();
+        Properties p = new Properties();
+        if (file.isFile()) {
+            try (FileInputStream in = new FileInputStream(file)) {
+                p.load(in);
+            } catch (Exception e) {
+                // writing now would drop every other setting in the file
+                LOG.warn("Could not read " + file + "; " + key + " is changed for this session only", e);
+                return applied;
+            }
+        }
+        p.setProperty(key, applied);
+        file.getParentFile().mkdirs();
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            p.store(out, "Aurender settings");
+        } catch (Exception e) {
+            LOG.warn("Could not write " + file, e);
+        }
+        return applied;
+    }
+
+    private static boolean bool(Properties p, String key, boolean fallback) {
+        return Boolean.parseBoolean(p.getProperty(key, Boolean.toString(fallback)));
+    }
+
+    private static int integer(Properties p, String key, int fallback, int min, int max) {
+        try {
+            return Math.max(min, Math.min(max, Integer.parseInt(p.getProperty(key, Integer.toString(fallback)))));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+
+    private static double decimal(Properties p, String key, double fallback) {
+        try {
+            return Double.parseDouble(p.getProperty(key, Double.toString(fallback)));
+        } catch (NumberFormatException e) {
+            return fallback;
+        }
+    }
+}

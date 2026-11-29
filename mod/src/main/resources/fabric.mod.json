@@ -7,14 +7,14 @@
   "environment": "client",
   "entrypoints": {
     "client": [
-      "dev.subframe.SubFrameMod"
+      "dev.aurender.AurenderMod"
     ],
     "oneconfig:config": [
-      "dev.subframe.AurenderConfigEntry"
+      "dev.aurender.AurenderConfigEntry"
     ]
   },
   "mixins": [
-    "subframe.mixins.json"
+    "aurender.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.14.21",

@@ -1,0 +1,30 @@
+{
+  "required": true,
+  "package": "dev.aurender.mixin",
+  "compatibilityLevel": "JAVA_8",
+  "client": [
+    "RenderItemGlintMixin",
+    "MinecraftMixin",
+    "MinecraftAccessor",
+    "NetHandlerLoginClientMixin",
+    "NetworkManagerMixin",
+    "NetworkManagerAccessor",
+    "GuiScreenAccessor",
+    "RenderGlobalAccessor",
+    "EntityRendererAccessor",
+    "EntityAccessor",
+    "DataWatcherAccessor",
+    "GuiIngameMixin",
+    "WorldMixin",
+    "PlayerControllerMPMixin",
+    "EntityRendererHandMixin",
+    "RenderPlayerFreecamMixin",
+    "LookLabelMixin",
+    "LookNameMixin",
+    "LookChatMixin",
+    "LookOptionsMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
