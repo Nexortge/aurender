@@ -118,7 +118,7 @@ public final class AurenderConfig extends Config {
     @Number(title = "Port", category = SETTINGS, subcategory = OBS, min = 1, max = 65535)
     public static int obsPort = 4455;
 
-    /** Drawn masked (MaskedText), so it isn't readable on stream. */
+    /** Drawn masked (MaskedText), so it isn't readable on stream. Empty = OBS's own login is read (Obs.login). */
     @Text(title = "Password", category = SETTINGS, subcategory = OBS)
     public static String obsPassword = "";
 

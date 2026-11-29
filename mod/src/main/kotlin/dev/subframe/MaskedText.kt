@@ -33,6 +33,7 @@ internal object MaskedText {
                 prop.setAs<String>(it)
             },
             modifier = Modifier.width(200.dp),
+            placeholder = "From OBS", // empty: Aurender reads OBS's own websocket login
             masked = true,
         )
     }

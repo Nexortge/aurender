@@ -302,6 +302,57 @@ final class Obs {
     /** The open connection, or null. Guarded by LOCK for opening and closing. */
     private static volatile Connection conn;
 
+    /** Port and password to log in with. */
+    private static final class Login {
+        final int port;
+        final String password;
+        /** Read from OBS's own websocket settings (the password field was left empty). */
+        final boolean fromObs;
+
+        Login(int port, String password, boolean fromObs) {
+            this.port = port;
+            this.password = password;
+            this.fromObs = fromObs;
+        }
+    }
+
+    /**
+     * With the password field empty, OBS's own websocket settings on this PC are used (port and password), so
+     * nothing has to be copied over. Otherwise, or when they can't be found, the settings page's port and password.
+     */
+    private static Login login() {
+        if (SubFrameMod.obsPassword.isEmpty()) {
+            for (File f : obsConfigFiles()) {
+                if (!f.isFile()) {
+                    continue;
+                }
+                try {
+                    JsonObject o = message(new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8));
+                    int port = o.has("server_port") ? o.get("server_port").getAsInt() : SubFrameMod.obsPort;
+                    String password = o.has("auth_required") && !bool(o, "auth_required") ? "" : string(o, "server_password");
+                    return new Login(port, password, true);
+                } catch (IOException | RuntimeException e) {
+                    SubFrameMod.LOG.info("Could not read OBS's websocket settings " + f + ": " + e);
+                }
+            }
+        }
+        return new Login(SubFrameMod.obsPort, SubFrameMod.obsPassword, false);
+    }
+
+    /** obs-websocket's config.json: Flatpak OBS, then a normal Linux install, Windows and macOS. */
+    private static File[] obsConfigFiles() {
+        String home = System.getProperty("user.home", "");
+        String tail = "obs-studio/plugin_config/obs-websocket/config.json";
+        String appData = System.getenv("APPDATA");
+        String xdg = System.getenv("XDG_CONFIG_HOME");
+        return new File[]{
+                new File(home, ".var/app/com.obsproject.Studio/config/" + tail),
+                new File(xdg != null && !xdg.isEmpty() ? xdg : home + "/.config", tail),
+                new File(appData != null ? appData : home, tail),
+                new File(home, "Library/Application Support/" + tail),
+        };
+    }
+
     /** Between a server connection's start and end: only then may a new OBS connection be opened. */
     private static volatile boolean inSession;
 
@@ -314,7 +365,8 @@ final class Obs {
     private static Connection connection(boolean evenAfterLeaving) throws ObsException {
         synchronized (LOCK) {
             Connection c = conn;
-            if (c != null && c.alive && c.port == SubFrameMod.obsPort && c.password.equals(SubFrameMod.obsPassword)) {
+            Login login = login();
+            if (c != null && c.alive && c.port == login.port && c.password.equals(login.password)) {
                 return c;
             }
             if (!inSession && !evenAfterLeaving) {
@@ -323,7 +375,7 @@ final class Obs {
             if (c != null) {
                 c.close();
             }
-            c = Connection.open(SubFrameMod.obsPort, SubFrameMod.obsPassword, EVENTS_OUTPUTS);
+            c = Connection.open(login.port, login.password, EVENTS_OUTPUTS);
             conn = c;
             SubFrameMod.LOG.info("Connected to OBS " + c.obsVersion + " on port " + c.port);
             checkReplayBuffer(c);
@@ -406,9 +458,17 @@ final class Obs {
             return; // no replays are being saved, so OBS's buffer doesn't matter
         }
         if (!b.active) {
-            c.toldBufferOff = true;
-            note("OBS's replay buffer isn't running, so replays get no OBS file.");
-        } else if (b.seconds > 0 && b.seconds < SubFrameMod.replaySeconds) {
+            // Aurender saves replays, so OBS should keep its buffer too: start it (the player wants no extra steps)
+            try {
+                c.request("StartReplayBuffer", null, REQUEST_MS);
+                SubFrameMod.LOG.info("Started OBS's replay buffer");
+            } catch (ObsException e) {
+                c.toldBufferOff = true;
+                note("OBS's replay buffer couldn't be started (turn it on in OBS's Output settings), so replays get no OBS file.");
+                SubFrameMod.LOG.info("StartReplayBuffer failed: " + e.getMessage());
+            }
+        }
+        if (b.seconds > 0 && b.seconds < SubFrameMod.replaySeconds) {
             note("OBS's replay buffer is " + b.seconds + " s, shorter than the " + SubFrameMod.replaySeconds
                     + " s replay length, so part of each replay has no OBS audio.");
         }
@@ -491,16 +551,25 @@ final class Obs {
         });
     }
 
-    /** OBS was turned on or off on the settings page. (A new port or password: the next request reconnects.) */
+    /**
+     * OBS or the replay buffer was turned on or off on the settings page. In a world, OBS is connected (and its
+     * replay buffer checked and started) now. A new port or password: the next request reconnects.
+     */
     static void settingsChanged() {
+        if (!enabled() && conn == null) {
+            return;
+        }
         onLane("settings", new Runnable() {
             public void run() {
                 if (!enabled()) {
                     disconnect();
                 } else if (inSession) {
-                    // turned on in a world: connect now, so the replay buffer check comes now too
                     try {
-                        connection();
+                        Connection before = conn;
+                        Connection c = connection();
+                        if (c == before) {
+                            checkReplayBuffer(c); // already connected: connection() didn't check it
+                        }
                     } catch (ObsException e) {
                         SubFrameMod.LOG.info("OBS not reached: " + e.getMessage());
                     }
@@ -513,19 +582,21 @@ final class Obs {
 
     /** The settings page's Test connection button: one try with the current settings, the answer as one line. */
     static void test() {
-        final int port = SubFrameMod.obsPort;
-        final String password = SubFrameMod.obsPassword;
         background("Aurender-OBS-Test", new Runnable() {
             public void run() {
                 String line;
                 boolean ok = false;
                 Connection c = null;
+                Login login = login();
+                int port = login.port;
                 try {
-                    c = Connection.open(port, password, 0); // no events: it must not take a replay's saved event
+                    c = Connection.open(port, login.password, 0); // no events: it must not take a replay's saved event
                     Buffer b = replayBuffer(c);
                     ok = true;
-                    line = "Connected to OBS" + (c.obsVersion.isEmpty() ? "" : " " + c.obsVersion) + ". Replay buffer: "
-                            + (b.seconds > 0 ? b.seconds + " s, " : "") + (b.active ? "running." : "not running.");
+                    line = "Connected to OBS" + (c.obsVersion.isEmpty() ? "" : " " + c.obsVersion)
+                            + (login.fromObs ? " (login read from OBS)" : "") + ". Replay buffer: "
+                            + (b.seconds > 0 ? b.seconds + " s, " : "") + (b.active ? "running."
+                            : SubFrameMod.replayBuffer ? "starts when you join a world." : "not running.");
                 } catch (ObsException e) {
                     switch (e.why) {
                         case NOT_RUNNING:

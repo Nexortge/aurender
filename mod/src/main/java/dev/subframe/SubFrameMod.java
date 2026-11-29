@@ -70,7 +70,7 @@ public final class SubFrameMod implements ClientModInitializer {
     /** The link to OBS over obs-websocket (Obs): off until the player turns it on. */
     static boolean obsEnabled;
     static int obsPort = 4455;
-    /** Plain text in aurender.properties: a local-only password (the player was told not to share the file). */
+    /** Plain text in aurender.properties: a local-only password. Empty = read OBS's own websocket settings (Obs). */
     static String obsPassword = "";
     /** Every recording start and stop also starts and stops an OBS recording. */
     static boolean obsDriveRecordings;
@@ -500,6 +500,7 @@ public final class SubFrameMod implements ClientModInitializer {
             case "replayBuffer":
                 replayBuffer = bool(given, key, replayBuffer);
                 applied = Boolean.toString(replayBuffer);
+                Obs.settingsChanged(); // OBS's replay buffer is started when Aurender's is turned on
                 break;
             case "replaySeconds":
                 replaySeconds = integer(given, key, replaySeconds, 1, Integer.MAX_VALUE);
