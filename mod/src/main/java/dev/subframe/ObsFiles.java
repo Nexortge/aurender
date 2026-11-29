@@ -20,6 +20,7 @@ import java.util.Properties;
  *   <li>{@code requestMs}: clock time the save/start request went to OBS</li>
  *   <li>{@code savedMs} (replays): when OBS said the replay buffer was saved</li>
  *   <li>{@code startedMs}, {@code stoppedMs} (recordings): when OBS said its recording started and stopped; -1 = unknown</li>
+ *   <li>{@code stopRequestMs} (recordings): when StopRecord went to OBS, where its file ends; -1 = unknown or not sent</li>
  *   <li>{@code byAurender}: Aurender started that OBS recording (always true for replays)</li>
  *   <li>{@code bufferSeconds} (replays): OBS's replay buffer length then; -1 = unknown</li>
  * </ul>

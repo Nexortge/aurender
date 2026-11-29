@@ -823,7 +823,7 @@ final class Obs {
         final File recording;
         /** Aurender started this OBS recording (false: OBS was busy or unreachable, so there is none to touch). */
         volatile boolean ours;
-        volatile long requestMs = -1, startedMs = -1, stoppedMs = -1;
+        volatile long requestMs = -1, startedMs = -1, stopRequestMs = -1, stoppedMs = -1;
         /** OBS's recording has ended (stoppedMs stays -1 when OBS never said when). */
         volatile boolean finished;
         volatile String path;
@@ -934,6 +934,7 @@ final class Obs {
                 p.setProperty("kind", "recording");
                 p.setProperty("requestMs", Long.toString(l.requestMs));
                 p.setProperty("startedMs", Long.toString(l.startedMs));
+                p.setProperty("stopRequestMs", Long.toString(l.stopRequestMs));
                 p.setProperty("stoppedMs", Long.toString(l.stoppedMs));
                 p.setProperty("byAurender", "true");
                 try {
@@ -951,6 +952,7 @@ final class Obs {
             Connection c = connection(true);
             CompletableFuture<JsonObject> stopped = expect("OBS_WEBSOCKET_OUTPUT_STOPPED");
             try {
+                l.stopRequestMs = System.currentTimeMillis(); // OBS's file ends here (3c lines the audio up on it)
                 JsonObject r = c.request("StopRecord", null, REQUEST_MS);
                 String fromResponse = string(r, "outputPath");
                 try {

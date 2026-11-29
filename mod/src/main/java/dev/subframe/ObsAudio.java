@@ -22,13 +22,15 @@ import java.util.regex.Pattern;
  * silence to exactly the video's length. The video is replaced in one rename, and only when the new file checks out:
  * any problem leaves the silent video as it was.
  *
- * <p>Where the OBS file sits on the clock:
+ * <p>Where the OBS file sits on the clock. OBS cuts its file at the moment it is asked, so the file's end is the
+ * request; its events come at other moments. Measured 2026-11-29 by matching OBS's picture against a render:
  * <ul>
- *   <li>replays: it ends when SaveReplayBuffer was sent ({@code requestMs}). OBS cuts its buffer at that moment and
- *   only then writes the file; ReplayBufferSaved ({@code savedMs}) comes after the writing (618 ms later for a
- *   16-second 1080p file, 2026-11-29), so it is only the fallback.</li>
- *   <li>recordings: it starts when OBS said its recording started ({@code startedMs}). Its stop event too comes only
- *   after OBS has finished the file, so the end ({@code stoppedMs} minus the length) is the fallback.</li>
+ *   <li>replays end when SaveReplayBuffer was sent ({@code requestMs}). ReplayBufferSaved ({@code savedMs}) only
+ *   comes after the file is written (618 ms later for a 16-second file), so it is the fallback.</li>
+ *   <li>recordings end when StopRecord was sent ({@code stopRequestMs}). OBS's file started 0.70 s after
+ *   Aurender's recording, while OBS said "started" after 41 ms (it was still starting its encoder) and "stopped"
+ *   0.5 s after the end, so neither is a good anchor. Files from before stopRequestMs was saved go by the
+ *   recording's own end, which is when Aurender sent the stop (0.63 s there, two OBS frames off the measured 0.70).</li>
  * </ul>
  */
 final class ObsAudio {
@@ -38,21 +40,37 @@ final class ObsAudio {
     /** AAC bitrate per audio track: the OBS audio is decoded to cut it to the sample, so it is encoded again. */
     private static final String AUDIO_BITRATE = "320k";
 
+    /** Where a render sits in its recording, on the clock. */
+    static final class Timing {
+        /** The recording's first-frame clock time (epoch ms), -1 when it has none (files from before version 17). */
+        final long clockMs;
+        /** The recording's length: its last frame is at clockMs plus this. */
+        final double recordingSeconds;
+        /** Where the render starts in the recording. */
+        final double startSeconds;
+        /** Recorded seconds each video second covers: 1 normally, 0.5 for half-speed slow motion. */
+        final double speed;
+
+        Timing(long clockMs, double recordingSeconds, double startSeconds, double speed) {
+            this.clockMs = clockMs;
+            this.recordingSeconds = recordingSeconds;
+            this.startSeconds = startSeconds;
+            this.speed = speed;
+        }
+    }
+
     /**
-     * After a render: adds the OBS audio to {@code video} when {@code recording} has an OBS file. {@code clockMs} is
-     * the recording's first-frame clock time, {@code startSeconds} where the render starts in the recording, and
-     * {@code speed} the recorded seconds each video second covers (1 normally, 0.5 for half-speed slow motion). With
-     * {@code wait} it runs here and returns when done (render jobs join the clips next); otherwise on its own thread.
+     * After a render: adds the OBS audio to {@code video} when {@code recording} has an OBS file. With {@code wait}
+     * it runs here and returns when done (render jobs join the clips next); otherwise on its own thread.
      */
-    static void afterRender(final File video, final File recording, final long clockMs, final double startSeconds,
-                            final double speed, boolean wait) {
+    static void afterRender(final File video, final File recording, final Timing timing, boolean wait) {
         if (ObsFiles.read(recording) == null) {
             return; // nothing paired: the render stays exactly as it was (SelfTest has no OBS files)
         }
         Runnable r = new Runnable() {
             public void run() {
                 try {
-                    String result = add(SubFrameMod.ffmpegPath, video, recording, clockMs, startSeconds, speed);
+                    String result = add(SubFrameMod.ffmpegPath, video, recording, timing);
                     SubFrameMod.LOG.info("[audio] " + video.getName() + ": " + result);
                 } catch (Throwable t) {
                     SubFrameMod.LOG.error("[audio] could not add OBS's audio to " + video.getName() + "; the video stays silent", t);
@@ -69,7 +87,7 @@ final class ObsAudio {
     }
 
     /** Does the work of {@link #afterRender}; returns what happened, for the log. */
-    static String add(String ffmpeg, File video, File recording, long clockMs, double startSeconds, double speed)
+    static String add(String ffmpeg, File video, File recording, Timing t)
             throws IOException, InterruptedException {
         Properties side = ObsFiles.read(recording);
         if (side == null) {
@@ -79,7 +97,7 @@ final class ObsAudio {
         if (obs == null) {
             return "OBS audio missing: " + side.getProperty("file") + " is not next to " + recording.getName() + " any more";
         }
-        if (clockMs < 0) {
+        if (t.clockMs < 0) {
             return "the recording is from before clock times were saved, so its OBS audio can't be lined up";
         }
         if (!video.isFile() || video.length() == 0) {
@@ -96,16 +114,16 @@ final class ObsAudio {
         if (v.audio > 0) {
             return "the video already has audio";
         }
-        Anchor a = anchor(side, o.duration);
+        Anchor a = anchor(side, o.duration, t.clockMs + t.recordingSeconds * 1000.0);
         if (a == null) {
             return "the OBS sidecar has no usable time (" + side + ")";
         }
-        double videoStartMs = clockMs + startSeconds * 1000.0;
+        double videoStartMs = t.clockMs + t.startSeconds * 1000.0;
         double offset = (videoStartMs - a.startMs) / 1000.0; // seconds into the OBS file where the video starts
-        double need = v.duration * speed;                     // OBS seconds the video covers
+        double need = v.duration * t.speed;                     // OBS seconds the video covers
         String plan = String.format(Locale.ROOT, "OBS file %s (%.3f s, %d audio track(s)) starts at clock %.0f (%s); "
                         + "video starts at clock %.0f (recording clock %d + %.3f s), %.3f s long, speed %.3f: offset %+.3f s",
-                obs.getName(), o.duration, o.audio, a.startMs, a.how, videoStartMs, clockMs, startSeconds, v.duration, speed, offset);
+                obs.getName(), o.duration, o.audio, a.startMs, a.how, videoStartMs, t.clockMs, t.startSeconds, v.duration, t.speed, offset);
         SubFrameMod.LOG.info("[audio] " + plan);
         if (offset >= o.duration || offset + need <= 0) {
             return "the OBS file does not cover this part of the recording (" + plan + ")";
@@ -114,7 +132,7 @@ final class ObsAudio {
         File tmp = new File(video.getParentFile(), "." + video.getName() + ".audio" + extension(video.getName()));
         tmp.delete();
         tmp.deleteOnExit();
-        List<String> cmd = command(ffmpeg, video, obs, tmp, v, o, offset, speed);
+        List<String> cmd = command(ffmpeg, video, obs, tmp, v, o, offset, t.speed);
         Run run = run(cmd);
         if (run.code != 0 || !tmp.isFile() || tmp.length() == 0) {
             tmp.delete();
@@ -141,28 +159,31 @@ final class ObsAudio {
         }
     }
 
-    /** See the class comment. Null when the sidecar has no time to go by. */
-    static Anchor anchor(Properties side, double obsSeconds) {
+    /**
+     * See the class comment. {@code recordingEndMs}: the clock time of the recording's last frame, for recordings
+     * whose sidecar has no stopRequestMs. Null when there is no time to go by.
+     */
+    static Anchor anchor(Properties side, double obsSeconds, double recordingEndMs) {
         long request = time(side, "requestMs"), saved = time(side, "savedMs");
-        long started = time(side, "startedMs"), stopped = time(side, "stoppedMs");
+        long stopRequest = time(side, "stopRequestMs"), stopped = time(side, "stoppedMs");
         double len = obsSeconds * 1000.0;
         if ("replay".equals(side.getProperty("kind"))) {
             if (request >= 0) {
-                return new Anchor(request - len, "replay saved at " + request);
+                return new Anchor(request - len, "ends at the save request " + request);
             }
             if (saved >= 0) {
-                return new Anchor(saved - len, "OBS said saved at " + saved);
+                return new Anchor(saved - len, "ends when OBS said saved, " + saved);
             }
             return null;
         }
-        if (started >= 0) {
-            return new Anchor(started, "OBS said started");
+        if (stopRequest >= 0) {
+            return new Anchor(stopRequest - len, "ends at the stop request " + stopRequest);
+        }
+        if (recordingEndMs > 0) {
+            return new Anchor(recordingEndMs - len, "ends with the recording, " + Math.round(recordingEndMs));
         }
         if (stopped >= 0) {
-            return new Anchor(stopped - len, "OBS said stopped at " + stopped);
-        }
-        if (request >= 0) {
-            return new Anchor(request, "OBS asked to start at " + request);
+            return new Anchor(stopped - len, "ends when OBS said stopped, " + stopped);
         }
         return null;
     }
