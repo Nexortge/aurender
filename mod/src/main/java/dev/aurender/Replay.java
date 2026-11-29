@@ -572,6 +572,12 @@ final class Replay {
 
     /** The container screen (chest, furnace, ...) the recorded player has open: drawn over the picture, never shown as a screen. */
     private GuiContainer recordedContainer;
+
+    /** The recorded container if the recorded player still has it open, else null. */
+    private GuiContainer openRecordedContainer() {
+        GuiContainer g = recordedContainer;
+        return g != null && mc.thePlayer != null && mc.thePlayer.openContainer == g.inventorySlots ? g : null;
+    }
     int containersOpened;
 
     /**
@@ -583,9 +589,33 @@ final class Replay {
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void applyPacket(Packet packet) {
         GuiScreen before = mc.currentScreen;
+        // While a recorded container is open, the packet sees it as the open screen, as the live game had it: mods decide
+        // by the open screen what a packet may do (betterscreens' "prevent closing screens" ignores the server's close
+        // unless a container is open, so a Hypixel menu the server closed stayed drawn over the rest of the replay)
+        GuiScreen live = openRecordedContainer();
+        boolean swapped = live != null && !(before instanceof GuiDownloadTerrain);
+        if (swapped) {
+            mc.currentScreen = live;
+        }
         packet.processPacket(handler);
         GuiScreen now = mc.currentScreen;
-        if (now == before || now instanceof GuiDownloadTerrain || (before instanceof GuiDownloadTerrain && now == null)) {
+        if (swapped && now == live) {
+            mc.currentScreen = before;
+            return;
+        }
+        if (swapped && now instanceof GuiDownloadTerrain) {
+            return; // a respawn: the loading-terrain screen comes and goes as in the live game (see below)
+        }
+        if (swapped && now == null) {
+            // the container closed (as it did live); the viewer keeps its screen
+            mc.currentScreen = before;
+            syncMenuBlur(before);
+            if (mc.inGameHasFocus) {
+                mc.setIngameNotInFocus();
+            }
+            return;
+        }
+        if (!swapped && (now == before || now instanceof GuiDownloadTerrain || (before instanceof GuiDownloadTerrain && now == null))) {
             // the loading-terrain screen comes and goes as in the live game; reclaimScreen takes over once it is gone
             return;
         }
