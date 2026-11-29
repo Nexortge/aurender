@@ -1,0 +1,4 @@
+# luka's original jar, kept locally as a fallback (not part of the source)
+known-good/
+# Claude Code per-machine settings
+.claude/settings.local.json
