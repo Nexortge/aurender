@@ -100,6 +100,39 @@ public final class CrosshairOverlay {
         }
     }
 
+    private static java.lang.reflect.Method polyRender;
+    private static Object polyRenderer;
+    private static boolean polyLooked;
+
+    /**
+     * PolyCrosshair's custom crosshair, when it is installed: it draws from the game's crosshair check, which a render
+     * cancels, so without this the render had no crosshair at all. Asked to draw as if the game showed the crosshair;
+     * true when it drew (or chose to draw nothing), false to fall back to the resource pack's crosshair.
+     */
+    private static boolean polyCrosshair(ScaledResolution sr) {
+        if (!polyLooked) {
+            polyLooked = true;
+            try {
+                Class<?> c = Class.forName("org.polyfrost.crosshair.render.CrosshairRenderer");
+                polyRenderer = c.getField("INSTANCE").get(null);
+                polyRender = c.getMethod("render", ScaledResolution.class, boolean.class);
+                AurenderMod.LOG.info("[crosshair] PolyCrosshair is installed: its crosshair is drawn on the finished frame");
+            } catch (Throwable t) {
+                polyRender = null; // not installed
+            }
+        }
+        if (polyRender == null) {
+            return false;
+        }
+        try {
+            return (Boolean) polyRender.invoke(polyRenderer, sr, true);
+        } catch (Throwable t) {
+            AurenderMod.LOG.warn("[crosshair] PolyCrosshair could not draw its crosshair; drawing the resource pack's instead: " + t);
+            polyRender = null;
+            return false;
+        }
+    }
+
     /** Draws the crosshair on top of the picture that is bound right now. */
     static void draw() {
         Minecraft mc = Minecraft.getMinecraft();
@@ -122,6 +155,10 @@ public final class CrosshairOverlay {
             ScaledResolution sr = new ScaledResolution(mc);
             mc.entityRenderer.setupOverlayRendering();
             GlStateManager.disableDepth();
+            GlStateManager.depthMask(false);
+            if (polyCrosshair(sr)) {
+                return;
+            }
             GlStateManager.depthMask(false);
             GlStateManager.disableLighting();
             GlStateManager.disableFog();
