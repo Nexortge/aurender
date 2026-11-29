@@ -1,6 +1,9 @@
 plugins {
     id 'fabric-loom' version "${loom_version}"
     id 'ploceus' version "${loom_version}"
+    // Kotlin + Compose only for the settings page's list card (LibraryListCard.kt); the rest stays Java
+    id 'org.jetbrains.kotlin.jvm' version "${kotlin_version}"
+    id 'org.jetbrains.kotlin.plugin.compose' version "${kotlin_version}"
 }
 
 version = project.mod_version
@@ -25,6 +28,8 @@ repositories {
     maven { url = 'https://maven.ornithemc.net/snapshots' }
     // OneConfig's API, for the settings page (compile only: OneConfig itself comes from the player's mods folder)
     maven { url = 'https://repo.polyfrost.org/releases' }
+    // Compose's androidx parts (compile only; polycompose ships them in the game)
+    google()
 }
 
 configurations.configureEach {
@@ -50,6 +55,8 @@ dependencies {
         compileOnly("org.polyfrost.oneconfig:${part}:${project.oneconfig_version}") { transitive = false }
     }
     compileOnly "org.jetbrains.kotlin:kotlin-stdlib:${project.kotlin_version}"
+    // JetBrains Compose Multiplatform, the version polycompose bundles (polycompose-1.8.9-ornithe-3.0.10: 1.13.0-alpha02)
+    compileOnly "org.jetbrains.compose.foundation:foundation-desktop:${project.compose_version}"
 }
 
 processResources {
@@ -63,6 +70,14 @@ processResources {
 // time anyway), so only the compile classpath is told it may hold Java 21 libraries.
 configurations.named('compileClasspath') {
     attributes { attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 21) }
+}
+
+// Compose's inline functions are built for Java 11+, so the Kotlin card targets Java 21 (what OneConfig needs anyway);
+// mixed targets in one jar are fine, see gradle.properties (kotlin.jvm.target.validation.mode).
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21
+    }
 }
 
 tasks.withType(JavaCompile).configureEach {

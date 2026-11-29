@@ -19,7 +19,9 @@
   "depends": {
     "fabricloader": ">=0.14.21",
     "minecraft": "1.8.9",
-    "oneconfig": "*"
+    "oneconfig": "*",
+    "fabric-language-kotlin": ">=1.14.2",
+    "java": ">=21"
   },
   "license": "GPL-3.0-or-later",
   "authors": [

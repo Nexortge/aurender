@@ -3,11 +3,15 @@ package dev.subframe;
 import net.fabricmc.loader.api.FabricLoader;
 
 import java.io.File;
+import java.text.ParseException;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -22,12 +26,11 @@ import java.util.regex.Pattern;
  * Everything that needs one of these folders asks here instead of building the path itself.
  */
 final class Library {
-    static final int PAGE_SIZE = 10;
 
     enum Kind {
-        RECORDINGS("recordings", "recording", "Recordings",
+        RECORDINGS("recordings", "recording", "Recordings", "Rec",
                 "No recordings yet. Press the start key in a world, then the stop key to save one."),
-        REPLAYS("replays", "replay", "Replays",
+        REPLAYS("replays", "replay", "Replays", "Replay",
                 "No replays yet. They will appear here once the save-replay key exists.");
 
         final String folder;
@@ -35,13 +38,16 @@ final class Library {
         final String noun;
         /** "Recordings" / "Replays", for headings. */
         final String title;
+        /** "Rec" / "Replay": how list names start. */
+        final String label;
         /** What an empty list says. */
         final String emptyMessage;
 
-        Kind(String folder, String noun, String title, String emptyMessage) {
+        Kind(String folder, String noun, String title, String label, String emptyMessage) {
             this.folder = folder;
             this.noun = noun;
             this.title = title;
+            this.label = label;
             this.emptyMessage = emptyMessage;
         }
     }
@@ -136,20 +142,49 @@ final class Library {
         return all.isEmpty() ? null : all.get(0);
     }
 
-    /** How many pages {@code count} entries fill; at least 1, so an empty list is "page 1 of 1". */
-    static int pageCount(int count) {
-        return Math.max(1, (count + PAGE_SIZE - 1) / PAGE_SIZE);
+    /** A file name as Aurender writes it: rec-20261129-105652.sfr (or replay-…), maybe with a -2 for a clash. */
+    private static final Pattern STAMPED = Pattern.compile("(?:rec|replay)-(\\d{8}-\\d{6})(?:-\\d+)?");
+
+    /**
+     * How a recording or replay is listed on the settings page: "Rec - 29 Nov 10:56 - 12s". A file the player renamed
+     * keeps its name ("bedwars clutch - 12s"). {@code seconds} is its length, or null while unknown.
+     */
+    static String displayName(Kind kind, File file, Long seconds) {
+        String base = baseName(file);
+        String name = base;
+        Matcher m = STAMPED.matcher(base);
+        if (m.matches()) {
+            try {
+                SimpleDateFormat stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT);
+                stamp.setLenient(false); // "month 13" is not a date, so the name stays as it is
+                Date when = stamp.parse(m.group(1));
+                name = kind.label + " - " + new SimpleDateFormat("d MMM HH:mm", Locale.ENGLISH).format(when);
+            } catch (ParseException notADate) {
+                // keep the file name
+            }
+        }
+        return seconds == null || seconds < 0 ? name : name + " - " + length(seconds);
     }
 
-    /** The entries on one page (0 = the newest {@value #PAGE_SIZE}); a page past the end is clamped to the last. */
-    static <T> List<T> page(List<T> all, int page) {
-        int p = clampPage(page, all.size());
-        int from = p * PAGE_SIZE;
-        return new ArrayList<T>(all.subList(from, Math.min(all.size(), from + PAGE_SIZE)));
+    /** The details under a selected list entry: "rec-20261129-105652.sfr  ·  1.2 MB  ·  12s  ·  saved 29 Nov 2026 10:57". */
+    static String details(File file, Long seconds) {
+        StringBuilder b = new StringBuilder(file.getName()).append("  \u00b7  ").append(ReplayManagerScreen.bytes(file.length()));
+        if (seconds != null && seconds >= 0) {
+            b.append("  \u00b7  ").append(length(seconds));
+        }
+        b.append("  \u00b7  saved ").append(new SimpleDateFormat("d MMM yyyy HH:mm", Locale.ENGLISH).format(new Date(file.lastModified())));
+        return b.toString();
     }
 
-    static int clampPage(int page, int count) {
-        return Math.max(0, Math.min(page, pageCount(count) - 1));
+    /** 12s, 4m 05s, 1h 02m. */
+    static String length(long seconds) {
+        if (seconds < 60) {
+            return seconds + "s";
+        }
+        if (seconds < 3600) {
+            return String.format(Locale.ROOT, "%dm %02ds", seconds / 60, seconds % 60);
+        }
+        return String.format(Locale.ROOT, "%dh %02dm", seconds / 3600, seconds % 3600 / 60);
     }
 
     /** Opens a folder in the system file manager (created first). False when nothing could open it. */
