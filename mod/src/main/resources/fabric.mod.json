@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "id": "subframe",
+  "id": "aurender",
   "version": "${version}",
-  "name": "SubFrame",
-  "description": "Records Minecraft gameplay and re-renders it with true subframe motion blur.",
+  "name": "Aurender",
+  "description": "Records Minecraft gameplay and re-renders it at high frame rates with true subframe motion blur. A modified version of luka's SubFrame; not the official luka.",
   "environment": "client",
   "entrypoints": {
     "client": [
@@ -19,7 +19,10 @@
   },
   "license": "GPL-3.0-or-later",
   "authors": [
-    "luka contributors"
+    "Nexortge"
   ],
-  "icon": "assets/subframe/icon.png"
+  "contributors": [
+    "the luka contributors (original SubFrame)"
+  ],
+  "icon": "assets/aurender/icon.png"
 }

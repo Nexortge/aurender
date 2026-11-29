@@ -197,7 +197,7 @@ final class Encoders {
         return args.contains("_nvenc") || args.contains("_amf") || args.contains("_vaapi") || args.contains("_qsv");
     }
 
-    /** Linux VAAPI needs the GPU's render node; the first one present (vaapiDevice in subframe.properties overrides it). */
+    /** Linux VAAPI needs the GPU's render node; the first one present (vaapiDevice in aurender.properties overrides it). */
     static String vaapiDevice() {
         String set = SubFrameMod.vaapiDevice;
         if (set != null && !set.isEmpty()) {

@@ -64,7 +64,7 @@ final class Recording {
                 new GZIPInputStream(new FileInputStream(f), 1 << 16), 1 << 16));
         try {
             if (in.readInt() != Recorder.MAGIC) {
-                throw new IOException("Not a SubFrame recording: " + f);
+                throw new IOException("Not an Aurender recording: " + f);
             }
             int version = in.readInt();
             if (version != Recorder.VERSION) {

@@ -13,7 +13,7 @@ public final class MenuHook {
 
     public static void addButton(List<GuiButton> buttons) {
         try {
-            buttons.add(new GuiButton(BUTTON_ID, 6, 70, 112, 20, "SubFrame Replays"));
+            buttons.add(new GuiButton(BUTTON_ID, 6, 70, 112, 20, "Aurender Replays"));
         } catch (Throwable t) {
             SubFrameMod.problem("menuInit", t);
         }

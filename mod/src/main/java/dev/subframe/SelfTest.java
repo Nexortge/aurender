@@ -147,7 +147,7 @@ final class SelfTest {
                 break;
             case LEAVING:
                 if (timer > 60) {
-                    File dir = new File(mc.mcDataDir, "subframe");
+                    File dir = new File(mc.mcDataDir, SubFrameMod.MOD_ID);
                     File newest = null;
                     File[] files = dir.listFiles();
                     if (files != null) {

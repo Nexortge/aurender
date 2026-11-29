@@ -101,7 +101,7 @@ final class FfmpegSink implements FrameSink {
                 } catch (IOException ignored) {
                 }
             }
-        }, "SubFrame-ffmpeg-log");
+        }, "Aurender-ffmpeg-log");
         drain.setDaemon(true);
         drain.start();
         buf = BufferUtils.createByteBuffer(w * h * 3);
@@ -144,7 +144,7 @@ final class FfmpegSink implements FrameSink {
                     Thread.currentThread().interrupt();
                 }
             }
-        }, "SubFrame-ffmpeg-pipe");
+        }, "Aurender-ffmpeg-pipe");
         writer.setDaemon(true);
         writer.start();
     }

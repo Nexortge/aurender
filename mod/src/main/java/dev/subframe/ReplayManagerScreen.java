@@ -44,7 +44,7 @@ final class ReplayManagerScreen extends GuiScreen {
     }
 
     static File dir() {
-        return new File(Minecraft.getMinecraft().mcDataDir, "subframe");
+        return new File(Minecraft.getMinecraft().mcDataDir, SubFrameMod.MOD_ID);
     }
 
     /** Opens the manager over whatever screen is showing now. */
@@ -183,7 +183,7 @@ final class ReplayManagerScreen extends GuiScreen {
             INFO.put(key, "reading...");
         }
         final long modified = f.lastModified();
-        Thread t = new Thread("SubFrame replay info") {
+        Thread t = new Thread("Aurender replay info") {
             @Override
             public void run() {
                 String text;
@@ -314,7 +314,7 @@ final class ReplayManagerScreen extends GuiScreen {
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         updateButtons();
         list.drawScreen(mouseX, mouseY, partialTicks);
-        drawCenteredString(fontRendererObj, "SubFrame Replays", width / 2, 12, 0xFFFFFF);
+        drawCenteredString(fontRendererObj, "Aurender Replays", width / 2, 12, 0xFFFFFF);
         String where = dir().getPath();
         drawCenteredString(fontRendererObj, files.size() + " recording" + (files.size() == 1 ? "" : "s") + " in " + where, width / 2, 24, 0xA0A0A0);
         if (files.isEmpty()) {

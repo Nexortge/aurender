@@ -1,0 +1,9 @@
+Aurender
+Copyright (C) 2026 Nexortge
+
+Aurender is a modified version of SubFrame by the luka contributors (https://github.com/lukalul/luka-client,
+folder subframe-ornithe/), modified starting 2026-11-29. It is not the official luka, and it is not affiliated
+with or endorsed by luka. It is distributed under the same license: GPL-3.0-or-later with the additional
+section 7 terms in the original notice. Every change from the original is recorded in this project's git history.
+
+luka's original notice and the full license text are in this jar as NOTICE-luka.txt and LICENSE-luka.txt.

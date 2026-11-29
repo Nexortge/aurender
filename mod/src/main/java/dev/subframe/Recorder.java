@@ -88,7 +88,7 @@ final class Recorder {
             return;
         }
         Minecraft mc = Minecraft.getMinecraft();
-        File dir = new File(mc.mcDataDir, "subframe");
+        File dir = new File(mc.mcDataDir, SubFrameMod.MOD_ID);
         dir.mkdirs();
         try {
             String ts = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
@@ -98,7 +98,7 @@ final class Recorder {
             Determinism.seed = r.seed;
             Determinism.active = true;
             active = r;
-            SubFrameMod.LOG.info("SubFrame is listening (not recording). Press the start key to record.");
+            SubFrameMod.LOG.info("Aurender is listening (not recording). Press the start key to record.");
         } catch (Exception e) {
             SubFrameMod.LOG.error("Could not start the packet spool", e);
         }
@@ -163,7 +163,7 @@ final class Recorder {
         Runnable show = new Runnable() {
             public void run() {
                 if (mc.thePlayer != null) {
-                    mc.thePlayer.addChatMessage(new ChatComponentText("[SubFrame] " + message));
+                    mc.thePlayer.addChatMessage(new ChatComponentText("[Aurender] " + message));
                 }
             }
         };
@@ -246,16 +246,16 @@ final class Recorder {
                     takeF.delete();
                 }
             }
-        }, "SubFrame-Assemble");
+        }, "Aurender-Assemble");
         assembler.start();
     }
 
-    /** Writes subframe/logs/record-<name>.log: how smooth the live game was, and anything that failed to save. */
+    /** Writes aurender/logs/record-<name>.log: how smooth the live game was, and anything that failed to save. */
     private void writeTakeLog() {
         try {
             double secs = (System.nanoTime() - takeStartNs) / 1e9;
             FileLog log = new FileLog(new File(dir, "logs/record-" + finalFile.getName().replaceAll("\\.sfr$", "") + ".log"));
-            log.line("SubFrame recording log for " + finalFile.getName());
+            log.line("Aurender recording log for " + finalFile.getName());
             log.line(String.format("take: %.1f s, %d frames (%.0f per second), %d ticks (%d to %d)", secs, takeFrames,
                     takeFrames / Math.max(0.001, secs), tick - takeStartTick, takeStartTick, (long) tick));
             log.line(String.format("live frame gaps: longest %.1f ms, %d over 33 ms, %d over 100 ms (your game stalls would show here)",

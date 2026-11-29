@@ -51,7 +51,7 @@ final class RenderDiag {
                 .append(" fancy=").append(mc.gameSettings.fancyGraphics).append(" particles=").append(mc.gameSettings.particleSetting)
                 .append(" limitFramerate=").append(mc.gameSettings.limitFramerate).append(" vsync=").append(mc.gameSettings.enableVsync)
                 .append('\n');
-        sb.append("SubFrame: fps=").append(SubFrameMod.outputFps).append(" subframes=").append(SubFrameMod.subframes)
+        sb.append("Aurender: fps=").append(SubFrameMod.outputFps).append(" subframes=").append(SubFrameMod.subframes)
                 .append(" blend=").append(SubFrameMod.blend).append(" png=").append(SubFrameMod.outputPng)
                 .append(" shutter=").append(SubFrameMod.shutter).append(" weighting=").append(SubFrameMod.weighting).append(" maxSeconds=").append(SubFrameMod.maxSeconds)
                 .append(" useRecordedSettings=").append(SubFrameMod.useRecordedSettings).append('\n');

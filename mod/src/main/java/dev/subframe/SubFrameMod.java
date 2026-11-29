@@ -21,8 +21,8 @@ import java.util.Properties;
 
 /** Fabric/Ornithe entrypoint and guarded bridge used by the mixin platform hooks. */
 public final class SubFrameMod implements ClientModInitializer {
-    public static final String MOD_ID = "subframe";
-    static final Logger LOG = LogManager.getLogger("SubFrame");
+    public static final String MOD_ID = "aurender";
+    static final Logger LOG = LogManager.getLogger("Aurender");
 
     static int gpuQp = 17;
     static boolean crosshairOverlay = true;
@@ -56,12 +56,12 @@ public final class SubFrameMod implements ClientModInitializer {
     static String encoderMode = "auto";
     /** Linux VAAPI render node for AMD/Intel GPU encoding; empty = the first /dev/dri/renderD* there is. */
     static String vaapiDevice = "";
-    /** Render size; 0 = the game window's size. Set in the replay menu (presets or typed), kept in subframe.properties. */
+    /** Render size; 0 = the game window's size. Set in the replay menu (presets or typed), kept in aurender.properties. */
     static int renderWidth, renderHeight;
 
-    static final KeyBinding startKey = new KeyBinding("Start recording", Keyboard.KEY_F6, "SubFrame");
-    static final KeyBinding stopKey = new KeyBinding("Stop recording", Keyboard.KEY_F7, "SubFrame");
-    static final KeyBinding managerKey = new KeyBinding("Open replay manager", Keyboard.KEY_F8, "SubFrame");
+    static final KeyBinding startKey = new KeyBinding("Start recording", Keyboard.KEY_F6, "Aurender");
+    static final KeyBinding stopKey = new KeyBinding("Stop recording", Keyboard.KEY_F7, "Aurender");
+    static final KeyBinding managerKey = new KeyBinding("Open replay manager", Keyboard.KEY_F8, "Aurender");
 
     private static final java.util.Map<String, Integer> PROBLEMS = new java.util.HashMap<String, Integer>();
     private static boolean keysRegistered;
@@ -76,7 +76,7 @@ public final class SubFrameMod implements ClientModInitializer {
             if (SelfTest.enabled()) {
                 selfTest = new SelfTest();
             }
-            LOG.info("SubFrame Ornithe initialized");
+            LOG.info("Aurender initialized");
         } catch (Throwable t) {
             problem("initialize", t);
         }
@@ -87,7 +87,7 @@ public final class SubFrameMod implements ClientModInitializer {
         n = n == null ? 1 : n + 1;
         PROBLEMS.put(where, n);
         if (n <= 3) {
-            LOG.error("SubFrame error in " + where + " (occurrence " + n + "), carrying on", t);
+            LOG.error("Aurender error in " + where + " (occurrence " + n + "), carrying on", t);
         }
         if (n == 1 && where.startsWith("onRender") && Replay.active != null) {
             try {
@@ -333,7 +333,7 @@ public final class SubFrameMod implements ClientModInitializer {
     }
 
     private static void deleteStaleTemps() {
-        File[] files = new File(Minecraft.getMinecraft().mcDataDir, "subframe").listFiles();
+        File[] files = new File(Minecraft.getMinecraft().mcDataDir, MOD_ID).listFiles();
         if (files != null) {
             for (File file : files) {
                 if (file.getName().startsWith(".") && file.getName().endsWith(".tmp") && !file.delete()) {
@@ -346,9 +346,9 @@ public final class SubFrameMod implements ClientModInitializer {
     static SelfTest selfTest;
     private static boolean managerWasDown;
 
-    /** Developer hook: <gameDir>/subframe/selftest.properties becomes system properties for the automated checks. */
+    /** Developer hook: <gameDir>/aurender/selftest.properties becomes system properties for the automated checks. */
     private static void loadTestSettings() {
-        File f = new File(FabricLoader.getInstance().getGameDir().toFile(), "subframe/selftest.properties");
+        File f = new File(FabricLoader.getInstance().getGameDir().toFile(), MOD_ID + "/selftest.properties");
         if (!f.isFile()) {
             return;
         }
@@ -365,7 +365,7 @@ public final class SubFrameMod implements ClientModInitializer {
     }
 
     private static void loadConfig() {
-        File file = FabricLoader.getInstance().getConfigDir().resolve("subframe.properties").toFile();
+        File file = FabricLoader.getInstance().getConfigDir().resolve(MOD_ID + ".properties").toFile();
         Properties p = new Properties();
         if (file.isFile()) {
             try (FileInputStream in = new FileInputStream(file)) {
@@ -434,7 +434,7 @@ public final class SubFrameMod implements ClientModInitializer {
         p.setProperty("rawEncoderArgs", rawEncoderArgs);
         file.getParentFile().mkdirs();
         try (FileOutputStream out = new FileOutputStream(file)) {
-            p.store(out, "SubFrame Ornithe settings");
+            p.store(out, "Aurender settings");
         } catch (Exception e) {
             LOG.warn("Could not write " + file, e);
         }

@@ -1056,7 +1056,7 @@ final class Replay {
         frameIndex++;
         if (frameIndex % 60 == 0) {
             double done = (frameIndex * frameDur) / (rangeEndT - rangeStartT) * 100;
-            Display.setTitle(String.format("SubFrame replay %.0f%%", done));
+            Display.setTitle(String.format("Aurender replay %.0f%%", done));
         }
     }
 
@@ -1365,7 +1365,7 @@ final class Replay {
         try {
             String base = outFile.getName().replaceAll("\\.mp4$", "");
             rlog = new FileLog(new File(outFile.getParentFile(), "logs/render-" + base + ".log"));
-            rlog.important("SubFrame render log for " + recFile.getName());
+            rlog.important("Aurender render log for " + recFile.getName());
             for (String l : RenderDiag.environment(rec).split("\n")) {
                 rlog.line(l);
             }
@@ -1467,7 +1467,7 @@ final class Replay {
         if (log == null) {
             return;
         }
-        Thread t = new Thread("SubFrame watchdog") {
+        Thread t = new Thread("Aurender watchdog") {
             @Override
             public void run() {
                 long seen = -1;
@@ -1487,7 +1487,7 @@ final class Replay {
                         StringBuilder sb = new StringBuilder("NO FRAME FOR 8 s at frame " + seen + ", thread stacks: ");
                         for (java.util.Map.Entry<Thread, StackTraceElement[]> en : Thread.getAllStackTraces().entrySet()) {
                             String n = en.getKey().getName();
-                            if (!n.equals("Client thread") && !n.startsWith("SubFrame") && !n.contains("Render") && !n.contains("ffmpeg")) {
+                            if (!n.equals("Client thread") && !n.startsWith("Aurender") && !n.contains("Render") && !n.contains("ffmpeg")) {
                                 continue;
                             }
                             sb.append("[").append(n).append(" ").append(en.getKey().getState()).append(": ");
@@ -1525,7 +1525,7 @@ final class Replay {
                     rlog.important(m);
                 }
             }
-            Display.setTitle("SubFrame render PAUSED - bring this window back (frame " + frameIndex + ")");
+            Display.setTitle("Aurender render PAUSED - bring this window back (frame " + frameIndex + ")");
             windowStableFrames = 0;
             return false;
         }

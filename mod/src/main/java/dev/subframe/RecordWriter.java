@@ -50,7 +50,7 @@ final class RecordWriter {
                     }
                 }
             }
-        }, "SubFrame-Writer");
+        }, "Aurender-Writer");
         thread.setDaemon(true);
         thread.start();
     }

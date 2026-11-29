@@ -11,7 +11,7 @@ import java.io.IOException;
 /** Viewer menu: change game options while watching, pick the render quality, start the render. */
 final class ReplayMenuScreen extends GuiScreen {
     private static final int[] FPS = {30, 60, 120, 240, 480, 960};
-    /** Same bounds as {@code outputFps} in subframe.properties. */
+    /** Same bounds as {@code outputFps} in aurender.properties. */
     private static final int MIN_FPS = 1, MAX_FPS = 1_000_000;
     private static final int[] SUBFRAMES = {1, 4, 8, 16, 32, 64, 128};
 
@@ -22,7 +22,7 @@ final class ReplayMenuScreen extends GuiScreen {
             RES_BTN = 11, CONTAINERS_BTN = 12, WEIGHT_BTN = 13, INTENSITY_BTN = 14;
     /** Render size presets (0 x 0 = the window's size); any other size is typed into the box beside the button. */
     private static final int[][] SIZES = {{0, 0}, {1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
-    /** Same bounds as renderWidth/renderHeight in subframe.properties. */
+    /** Same bounds as renderWidth/renderHeight in aurender.properties. */
     static final int MIN_SIZE = 16, MAX_W = 7680, MAX_H = 4320;
 
     private GuiButton fpsButton, subButton, blendButton, outButton, encButton, resButton, containersButton, weightButton, intensityButton;
@@ -284,7 +284,7 @@ final class ReplayMenuScreen extends GuiScreen {
             kind = "video";
         }
         long bytes = (long) (frames * (double) w * h * bytesPerPixel);
-        java.io.File dir = new java.io.File(net.minecraft.client.Minecraft.getMinecraft().mcDataDir, "subframe");
+        java.io.File dir = new java.io.File(net.minecraft.client.Minecraft.getMinecraft().mcDataDir, SubFrameMod.MOD_ID);
         long free = (dir.isDirectory() ? dir : dir.getParentFile()).getUsableSpace();
         boolean big = fps > 1000 || bytes > (5L << 30) || (free > 0 && bytes > free / 2);
         if (!big) {
@@ -547,7 +547,7 @@ final class ReplayMenuScreen extends GuiScreen {
     @Override
     public void drawScreen(int mouseX, int mouseY, float partialTicks) {
         drawDefaultBackground();
-        drawCenteredString(fontRendererObj, "SubFrame replay", width / 2, titleY, 0xFFFFFF);
+        drawCenteredString(fontRendererObj, "Aurender replay", width / 2, titleY, 0xFFFFFF);
         if (twoColumns) {
             drawCenteredString(fontRendererObj, "Replay", leftX + 100, headY, 0xA0A0A0);
             drawCenteredString(fontRendererObj, "Render settings", rightX + 100, headY, 0xA0A0A0);

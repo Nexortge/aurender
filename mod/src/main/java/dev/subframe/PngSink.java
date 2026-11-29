@@ -31,7 +31,7 @@ final class PngSink implements FrameSink {
             throw new IOException("Cannot create " + dir);
         }
         PrintWriter pw = new PrintWriter(new File(dir, "README.txt"), "UTF-8");
-        pw.println("SubFrame frame sequence: " + w + "x" + h + " at " + fps + " fps, numbered from 000001.png.");
+        pw.println("Aurender frame sequence: " + w + "x" + h + " at " + fps + " fps, numbered from 000001.png.");
         pw.println();
         pw.println("Turn it into a video at the same speed:");
         // BT.709 conversion and tags, so players show the colours as the game drew them (see Encoders.colorFilter)
@@ -58,7 +58,7 @@ final class PngSink implements FrameSink {
                     SubFrameMod.LOG.error("PNG writer failed", e);
                 }
             }
-        }, "SubFrame-PNG");
+        }, "Aurender-PNG");
         worker.start();
     }
 
