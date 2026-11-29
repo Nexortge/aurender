@@ -600,6 +600,11 @@ final class Recorder {
         if (p != null) {
             trackScreens(mc, p);
         }
+        if (capturing && SubFrameMod.maxRecordMinutes > 0
+                && System.nanoTime() - takeStartNs >= SubFrameMod.maxRecordMinutes * 60_000_000_000L) {
+            chat("Reached the " + SubFrameMod.maxRecordMinutes + " min recording limit (Max recording length on the settings page).");
+            stopCapture();
+        }
         if (p == null || !capturing) {
             return;
         }

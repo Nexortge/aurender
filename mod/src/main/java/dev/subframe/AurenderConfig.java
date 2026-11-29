@@ -35,13 +35,17 @@ public final class AurenderConfig extends Config {
     private static final String SETTINGS = "Settings";
     private static final String RECORDING = "Recording", KEYS = "Keys", ADVANCED = "Advanced";
 
-    // Defaults are luka's code defaults (what OneConfig's reset goes back to); onInitialized copies in the file's values.
+    // Defaults match SubFrameMod's code defaults (what OneConfig's reset goes back to); onInitialized copies in the file's values.
 
     // ---- Recording -----------------------------------------------------------------------------------------------
 
     @Switch(title = "Auto-record", category = SETTINGS, subcategory = RECORDING,
             description = "Start recording on its own when you join a world, instead of waiting for the start key.")
     public static boolean autoRecord = false;
+
+    @Number(title = "Max recording length", category = SETTINGS, subcategory = RECORDING, min = 0, max = 1440, unit = "min",
+            description = "A recording stops and saves itself after this long, so a forgotten one can't fill your disk. 0 = no limit.")
+    public static int maxRecordMinutes = 60;
 
     @Number(title = "Max video length", category = SETTINGS, subcategory = RECORDING, min = 0, max = 100000, unit = "s",
             description = "A render stops after this many seconds of video. 0 = no limit.")
@@ -98,6 +102,7 @@ public final class AurenderConfig extends Config {
         instance = this;
         saveOnChange("autoRecord");
         saveOnChange("maxSeconds");
+        saveOnChange("maxRecordMinutes");
         saveOnChange("showIndicator");
         saveOnChange("showContainers");
         saveOnChange("ffmpegPath");
@@ -122,6 +127,7 @@ public final class AurenderConfig extends Config {
         switch (option) {
             case "autoRecord": return autoRecord;
             case "maxSeconds": return maxSeconds;
+            case "maxRecordMinutes": return maxRecordMinutes;
             case "showIndicator": return showIndicator;
             case "showContainers": return showContainers;
             case "ffmpegPath": return ffmpegPath;
@@ -137,6 +143,7 @@ public final class AurenderConfig extends Config {
         // aurender.properties wins over whatever OneConfig loaded from aurender.json
         autoRecord = SubFrameMod.autoRecord;
         maxSeconds = SubFrameMod.maxSeconds;
+        maxRecordMinutes = SubFrameMod.maxRecordMinutes;
         showIndicator = SubFrameMod.showIndicator;
         showContainers = SubFrameMod.showContainers;
         ffmpegPath = SubFrameMod.ffmpegPath;

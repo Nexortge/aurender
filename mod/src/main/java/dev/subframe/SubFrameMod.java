@@ -38,6 +38,8 @@ public final class SubFrameMod implements ClientModInitializer {
     static boolean blend = true;
     static boolean outputPng;
     static int maxSeconds;
+    /** A recording stops and saves itself after this many minutes (a forgotten one can't fill the disk); 0 = never. */
+    static int maxRecordMinutes = 60;
     static String rawEncoderArgs = Encoders.CPU_RAW;
     static boolean useRecordedSettings;
     static boolean asyncReadback = true;
@@ -325,6 +327,7 @@ public final class SubFrameMod implements ClientModInitializer {
         weighting = BlendPlan.normalizeName(p.getProperty("weighting", weighting));
         warmupFrames = integer(p, "warmupFrames", warmupFrames, 0, 1000);
         maxSeconds = integer(p, "maxSeconds", maxSeconds, 0, 100000);
+        maxRecordMinutes = integer(p, "maxRecordMinutes", maxRecordMinutes, 0, 1440);
         gpuQp = integer(p, "gpuQuality", gpuQp, 1, 51);
         liveStride = integer(p, "liveStride", liveStride, 1, 1000);
         exportVideo = bool(p, "exportVideo", exportVideo);
@@ -356,6 +359,7 @@ public final class SubFrameMod implements ClientModInitializer {
         p.setProperty("weighting", weighting);
         p.setProperty("warmupFrames", Integer.toString(warmupFrames));
         p.setProperty("maxSeconds", Integer.toString(maxSeconds));
+        p.setProperty("maxRecordMinutes", Integer.toString(maxRecordMinutes));
         p.setProperty("gpuQuality", Integer.toString(gpuQp));
         p.setProperty("liveStride", Integer.toString(liveStride));
         p.setProperty("exportVideo", Boolean.toString(exportVideo));
@@ -403,6 +407,10 @@ public final class SubFrameMod implements ClientModInitializer {
             case "maxSeconds":
                 maxSeconds = integer(given, key, maxSeconds, 0, 100000);
                 applied = Integer.toString(maxSeconds);
+                break;
+            case "maxRecordMinutes":
+                maxRecordMinutes = integer(given, key, maxRecordMinutes, 0, 1440);
+                applied = Integer.toString(maxRecordMinutes);
                 break;
             case "showIndicator":
                 showIndicator = bool(given, key, showIndicator);

@@ -14,7 +14,8 @@ Status: early and in active development. It works, but things will change.
 ## What it does
 
 - **Record:** press **F6** in a world to start recording and **F7** to stop. A small REC mark shows while
-  recording. Auto-record can start a recording for you when you join a world.
+  recording. Auto-record can start a recording for you when you join a world. A recording you forget to stop
+  saves itself after an hour (change it with Max recording length).
 - **Watch:** open a recording in the viewer to look around it with a free camera and pick the part you want.
 - **Render:** turn a recording into a video at the frame rate and resolution you choose. Encoding uses ffmpeg, on
   the GPU when it can (NVIDIA NVENC, AMD/Intel VAAPI) and on the CPU otherwise. Exporting PNG frames works too.
