@@ -16,6 +16,7 @@ import net.minecraft.util.ChatComponentText;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
@@ -24,65 +25,110 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Date;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
 /**
  * One connection. While connected it quietly spools every clientbound play packet to a temporary file (deleted
- * when you leave unless you recorded). Pressing the start key begins a take: the local player's client-only
- * state per tick, the camera per frame, particles and so on. Pressing stop (or leaving) writes the recording:
- * the spooled packets (so the world is complete when the take starts) plus the take.
+ * when you leave). While the replay buffer is on or a recording runs, the take records (the local player's
+ * client-only state per tick, the camera per frame, particles and so on) go to one shared {@link TakeStore}.
+ * A recording (start key, auto-record, auto-split) or a replay (save-replay key) is a stretch of that stream: when
+ * it is saved, the spooled packets (so the world is complete when it starts) and its stretch of the take are
+ * written to one file in the background.
  */
 final class Recorder {
     static final int MAGIC = 0x53465231; // "SFR1"
-    static final int VERSION = 16;
+    /** 17 added the wall-clock time of the first frame to the header. */
+    static final int VERSION = 17;
+    /** The oldest version that still loads (16: no clock time). */
+    static final int OLDEST_VERSION = 16;
     static final int REC_PACKET = 1, REC_TICK = 2, REC_FRAME = 3, REC_JOIN = 4, REC_TICKSTART = 5, REC_PARTICLE = 6, REC_EMITTER = 7;
+    /** Only in the take store, never in a file: the header values (player, fov, render distance, view bobbing). */
+    private static final int REC_HEADER = 100;
+    private static final long SEGMENT_NS = 5_000_000_000L;
 
     static volatile Recorder active;
 
+    // one clock pair, so the clock time of any recorded instant is known (step 3b lines OBS's audio up with it)
     private final long t0 = System.nanoTime();
+    private final long wall0 = System.currentTimeMillis();
     private final long seed = new java.util.Random().nextLong();
     private final File dir;
     private final File spoolFile;
     private final RecordWriter spool;
-    private volatile boolean capturing;
-    private RecordWriter take;
-    private File takeFile;
-    private File finalFile;
-    private Thread assembler;
+    private final TakeStore store;
+    private final WorldChanges worldChanges = new WorldChanges();
+    private final List<Thread> assemblers = Collections.synchronizedList(new ArrayList<Thread>());
+
+    /** Take records go to the store: the replay buffer is on, or a recording runs. */
+    private volatile boolean streaming;
+    /** The recording being made, or null. */
+    private volatile Take current;
+    /** The connection ended (guarded by this): no new recordings or saves, so none is missed by the cleanup. */
+    private boolean closed;
 
     private volatile int tick;
     private boolean sawWorld;
     private boolean autoStarted;
+    /** The world the client had last tick, and when it was first seen to change (-1 = no change pending). */
+    private Object lastWorld;
+    private long worldChangeT = -1;
     private int particleTick = -1, particleSeq;
-    private int frameCount;
     private long renderStart;
 
     // statistics for the recording log
     private volatile int packetsSaved, packetsFailed;
-    private int particlesSaved, takeFrames, gapsOver33, gapsOver100;
-    private long takeStartNs, lastFrameNs, maxGapNs, takeEndTick, takeStartTick;
     private final StringBuilder takeNotes = new StringBuilder();
 
-    // header values of the take that is being recorded
-    private String playerName = "";
-    private String playerId = "";
-    private float fov;
-    private int renderDistance;
-    private boolean viewBobbing;
+    // header values last put in the store
+    private String headerName, headerId;
+    private float headerFov;
+    private int headerRenderDistance;
+    private boolean headerBobbing;
 
     private interface Body {
         void write(DataOutputStream d) throws IOException;
     }
 
-    private Recorder(File dir, File spoolFile) throws IOException {
+    /** One recording while it is being made. */
+    private static final class Take {
+        final File file;
+        /** Started with the start key (kept however short) rather than by Aurender (auto-record, auto-split). */
+        final boolean byPlayer;
+        final long startT;
+        final int startTick;
+        int frames, particles, gapsOver33, gapsOver100;
+        long lastFrameNs, maxGapNs;
+
+        Take(File file, boolean byPlayer, long startT, int startTick) {
+            this.file = file;
+            this.byPlayer = byPlayer;
+            this.startT = startT;
+            this.startTick = startTick;
+        }
+    }
+
+    /** What to do once a background save has finished. */
+    private interface Done {
+        void saved(File f);
+
+        void failed(Exception e);
+    }
+
+    private Recorder(File dir, File spoolFile, String stamp) throws IOException {
         this.dir = dir;
         this.spoolFile = spoolFile;
         this.spool = new RecordWriter(spoolFile);
+        this.store = new TakeStore(dir, ".seg-" + stamp, SEGMENT_NS);
     }
 
-    /** A connection started: begin spooling packets. Nothing is saved until the player starts a take. */
+    /** A connection started: begin spooling packets. Nothing is saved until a recording or replay is. */
     static void start(NetworkManager nm) {
         if (active != null || Replay.active != null) {
             return;
@@ -90,7 +136,7 @@ final class Recorder {
         File dir = Library.root();
         try {
             String ts = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
-            Recorder r = new Recorder(dir, new File(dir, ".spool-" + ts + ".tmp"));
+            Recorder r = new Recorder(dir, new File(dir, ".spool-" + ts + ".tmp"), ts);
             ((NetworkManagerAccessor) nm).subframe$getChannel().pipeline()
                     .addBefore("packet_handler", "subframe_tap", new PacketTap());
             Determinism.seed = r.seed;
@@ -102,24 +148,37 @@ final class Recorder {
         }
     }
 
-    /** The connection ended: finish any take, then delete the spool. */
+    /** The connection ended: finish any recording, let running saves finish, then delete the spool and the store. */
     static void stop() {
         Recorder r = active;
         active = null;
         if (r == null) {
             return;
         }
-        if (r.capturing) {
-            r.stopCapture();
+        // the disconnect comes on the network thread; a save started on the client thread is either in the list
+        // below or refused
+        synchronized (r) {
+            r.closed = true;
+            if (r.current != null) {
+                r.stopCapture(r.now(), false, false);
+            }
+            r.streaming = false;
         }
-        if (r.assembler != null) {
+        long deadline = System.currentTimeMillis() + 60000;
+        List<Thread> running;
+        synchronized (r.assemblers) {
+            running = new ArrayList<Thread>(r.assemblers);
+        }
+        for (Thread a : running) {
             try {
-                r.assembler.join(60000);
+                a.join(Math.max(1, deadline - System.currentTimeMillis()));
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
         }
         r.spool.close();
+        r.store.close();
+        r.store.deleteAll();
         if (!r.spoolFile.delete()) {
             r.spoolFile.deleteOnExit();
         }
@@ -130,7 +189,7 @@ final class Recorder {
 
     static boolean isCapturing() {
         Recorder r = active;
-        return r != null && r.capturing;
+        return r != null && r.current != null;
     }
 
     /** Start key. */
@@ -139,21 +198,33 @@ final class Recorder {
         Minecraft mc = Minecraft.getMinecraft();
         if (r == null || mc.theWorld == null || mc.thePlayer == null) {
             chat("Join a world first, then press the start key.");
-        } else if (r.capturing) {
+        } else if (r.current != null) {
             chat("Already recording. Press the stop key to finish.");
         } else {
-            r.startCapture();
+            r.startCapture(true, false);
         }
     }
 
     /** Stop key. */
     static void stopKey() {
         Recorder r = active;
-        if (r == null || !r.capturing) {
+        if (r == null || r.current == null) {
             chat("Not recording.");
         } else {
-            r.stopCapture();
+            r.stopCapture(r.now(), false, true);
         }
+    }
+
+    /** Save-replay key: the last replay length of play becomes a replay. A sound says how it went; no chat. */
+    static void saveReplayKey() {
+        Recorder r = active;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (r == null || !SubFrameMod.replayBuffer || !r.streaming || mc.theWorld == null) {
+            SubFrameMod.LOG.info("Save replay: the replay buffer is off or there is no world, nothing saved");
+            ReplaySounds.failed();
+            return;
+        }
+        r.saveReplay();
     }
 
     static void chat(final String message) {
@@ -173,94 +244,202 @@ final class Recorder {
         SubFrameMod.LOG.info(message);
     }
 
-    /** Begins a take. Must run on the client thread. */
-    synchronized void startCapture() {
-        if (capturing) {
+    /** A new file name in that kind's files folder: rec-20261129-105652.sfr, with -2, -3... when taken. */
+    private static final Set<String> handedOut = new HashSet<String>();
+
+    private static synchronized File freshFile(Library.Kind kind, String prefix) {
+        String ts = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
+        File d = Library.files(kind);
+        for (int i = 1; ; i++) {
+            File f = new File(d, prefix + ts + (i == 1 ? "" : "-" + i) + ".sfr");
+            if (!f.exists() && handedOut.add(f.getAbsolutePath())) {
+                return f;
+            }
+        }
+    }
+
+    /** Begins a recording. Must run on the client thread. Quiet = no chat line (auto-split). */
+    synchronized void startCapture(boolean byPlayer, boolean quiet) {
+        if (current != null || closed) {
             return;
         }
-        Minecraft mc = Minecraft.getMinecraft();
         try {
-            String ts = new SimpleDateFormat("yyyyMMdd-HHmmss").format(new Date());
-            finalFile = new File(Library.files(Library.Kind.RECORDINGS), "rec-" + ts + ".sfr");
-            takeFile = new File(dir, ".take-" + ts + ".tmp");
-            take = new RecordWriter(takeFile);
-            GameSettings gs = mc.gameSettings;
-            playerName = mc.getSession().getProfile().getName();
-            playerId = mc.getSession().getProfile().getId() == null ? "" : mc.getSession().getProfile().getId().toString();
-            fov = gs.fovSetting;
-            renderDistance = gs.renderDistanceChunks;
-            viewBobbing = gs.viewBobbing;
-            frameCount = 0;
-            takeFrames = gapsOver33 = gapsOver100 = particlesSaved = 0;
-            maxGapNs = lastFrameNs = 0;
-            takeStartNs = System.nanoTime();
-            takeStartTick = tick;
             takeNotes.setLength(0);
-            capturing = true;
-            // the replay's first frame needs the player where it is right now
-            final EntityPlayerSP p = mc.thePlayer;
-            if (p != null) {
-                final int n = tick;
-                final PlayerState s = PlayerState.capture(p);
-                emit(REC_TICK, new Body() {
-                    public void write(DataOutputStream d) throws IOException {
-                        d.writeInt(n);
-                        s.write(d);
-                    }
-                });
+            current = new Take(freshFile(Library.Kind.RECORDINGS, "rec-"), byPlayer, now(), tick);
+            if (!streaming) {
+                beginStream();
+            } else {
+                // the recording's first frame needs the player where it is right now, not at the end of the tick
+                snapshot();
             }
-            chat("Recording started.");
+            if (quiet) {
+                SubFrameMod.LOG.info("Recording started (auto-split): " + current.file.getName());
+            } else {
+                chat("Recording started.");
+            }
         } catch (Exception e) {
-            capturing = false;
+            current = null;
             SubFrameMod.LOG.error("Could not start recording", e);
             chat("Could not start recording: " + e);
         }
     }
 
-    /** Ends the take and writes the recording in the background. */
-    synchronized void stopCapture() {
-        if (!capturing) {
+    /**
+     * Ends the recording at {@code to} and writes it in the background. A recording Aurender started by itself
+     * that is shorter than the minimum game time is thrown away instead. Quiet = no chat lines (auto-split);
+     * {@code byKey} = the stop key, which says so when a short one was thrown away.
+     */
+    synchronized void stopCapture(long to, boolean quiet, boolean byKey) {
+        final Take t = current;
+        if (t == null) {
             return;
         }
-        capturing = false;
+        current = null;
         LiveCapture.close();
-        writeTakeLog();
-        final RecordWriter t = take;
-        final File takeF = takeFile;
-        final File outF = finalFile;
-        take = null;
-        t.close();
-        chat("Recording stopped. Saving " + outF.getName() + "...");
-        assembler = new Thread(new Runnable() {
-            public void run() {
-                try {
-                    spool.flushAndWait();
-                    assemble(outF, takeF);
-                    chat("Saved " + outF.getName() + ". Find it on the Aurender settings page (OneConfig menu, Right Shift).");
-                } catch (Exception e) {
-                    SubFrameMod.LOG.error("Could not save the recording", e);
-                    chat("Could not save the recording: " + e);
-                } finally {
-                    takeF.delete();
+        long length = to - t.startT;
+        if (!t.byPlayer && length < SubFrameMod.minGameSeconds * 1_000_000_000L) {
+            SubFrameMod.LOG.info(String.format("Recording %s thrown away: %.1f s is shorter than the minimum game time (%d s)",
+                    t.file.getName(), length / 1e9, SubFrameMod.minGameSeconds));
+            if (byKey) {
+                chat("Recording stopped. It was shorter than the minimum game time, so it was not saved.");
+            }
+            updateStream();
+            return;
+        }
+        writeTakeLog(t, to);
+        TakeStore.Window w = store.open(recordingFrom(t, to), to);
+        updateStream();
+        if (!quiet) {
+            chat("Recording stopped. Saving " + t.file.getName() + "...");
+        }
+        assemble(t.file, w, new Done() {
+            public void saved(File f) {
+                if (quiet) {
+                    SubFrameMod.LOG.info("Saved " + f.getName());
+                } else {
+                    chat("Saved " + f.getName() + ". Find it on the Aurender settings page (OneConfig menu, Right Shift).");
                 }
             }
-        }, "Aurender-Assemble");
-        assembler.start();
+
+            public void failed(Exception e) {
+                chat("Could not save the recording: " + e);
+            }
+        });
+    }
+
+    /** Where a recording's saved stretch starts: its start, or for a rolling recording the last max length. */
+    private static long recordingFrom(Take t, long to) {
+        if (SubFrameMod.rollingRecording && SubFrameMod.maxRecordMinutes > 0) {
+            return Math.max(t.startT, to - SubFrameMod.maxRecordMinutes * 60_000_000_000L);
+        }
+        return t.startT;
+    }
+
+    /** Saves the last replay length as a replay, in the background. Client thread. */
+    private synchronized void saveReplay() {
+        if (closed) {
+            ReplaySounds.failed();
+            return;
+        }
+        long to = now();
+        long from = to - SubFrameMod.replaySeconds * 1_000_000_000L;
+        File out = freshFile(Library.Kind.REPLAYS, "replay-");
+        TakeStore.Window w = store.open(from, to);
+        SubFrameMod.LOG.info("Saving replay " + out.getName() + " (" + SubFrameMod.replaySeconds + " s)");
+        assemble(out, w, new Done() {
+            public void saved(File f) {
+                SubFrameMod.LOG.info("Saved replay " + f.getName());
+                ReplaySounds.saved();
+            }
+
+            public void failed(Exception e) {
+                ReplaySounds.failed();
+            }
+        });
+    }
+
+    /**
+     * Take records should go to the store while the replay buffer is on (in a world) or a recording runs. Starting
+     * the stream puts in the header values and the player's state right away, so a window can start there.
+     */
+    private void updateStream() {
+        boolean want = current != null
+                || (SubFrameMod.replayBuffer && sawWorld && Minecraft.getMinecraft().theWorld != null);
+        if (want && !streaming) {
+            beginStream();
+        } else if (!want && streaming) {
+            streaming = false;
+            store.keepFrom(Long.MAX_VALUE);
+        }
+    }
+
+    private void beginStream() {
+        store.keepFrom(now());
+        streaming = true;
+        header(true);
+        snapshot();
+    }
+
+    /** The per-take header values go to the store whenever they change (and when the stream starts). */
+    private void header(boolean force) {
+        Minecraft mc = Minecraft.getMinecraft();
+        GameSettings gs = mc.gameSettings;
+        final String name = mc.getSession().getProfile().getName();
+        final String id = mc.getSession().getProfile().getId() == null ? "" : mc.getSession().getProfile().getId().toString();
+        final float fov = gs.fovSetting;
+        final int renderDistance = gs.renderDistanceChunks;
+        final boolean bobbing = gs.viewBobbing;
+        if (!force && name.equals(headerName) && id.equals(headerId) && fov == headerFov
+                && renderDistance == headerRenderDistance && bobbing == headerBobbing) {
+            return;
+        }
+        headerName = name;
+        headerId = id;
+        headerFov = fov;
+        headerRenderDistance = renderDistance;
+        headerBobbing = bobbing;
+        store.appendSticky(now(), record(REC_HEADER, new Body() {
+            public void write(DataOutputStream d) throws IOException {
+                d.writeUTF(name);
+                d.writeUTF(id);
+                d.writeFloat(fov);
+                d.writeInt(renderDistance);
+                d.writeBoolean(bobbing);
+            }
+        }));
+    }
+
+    /** The player's state as of the last tick, as a tick record now: a window can begin here. */
+    private void snapshot() {
+        final EntityPlayerSP p = Minecraft.getMinecraft().thePlayer;
+        if (p != null) {
+            final int n = tick;
+            final PlayerState s = PlayerState.capture(p);
+            emit(REC_TICK, new Body() {
+                public void write(DataOutputStream d) throws IOException {
+                    d.writeInt(n);
+                    s.write(d);
+                }
+            });
+        }
     }
 
     /** Writes aurender/logs/record-<name>.log: how smooth the live game was, and anything that failed to save. */
-    private void writeTakeLog() {
+    private void writeTakeLog(Take t, long to) {
         try {
-            double secs = (System.nanoTime() - takeStartNs) / 1e9;
-            FileLog log = new FileLog(new File(Library.logs(), "record-" + finalFile.getName().replaceAll("\\.sfr$", "") + ".log"));
-            log.line("Aurender recording log for " + finalFile.getName());
-            log.line(String.format("take: %.1f s, %d frames (%.0f per second), %d ticks (%d to %d)", secs, takeFrames,
-                    takeFrames / Math.max(0.001, secs), tick - takeStartTick, takeStartTick, (long) tick));
+            double secs = (to - t.startT) / 1e9;
+            FileLog log = new FileLog(new File(Library.logs(), "record-" + Library.baseName(t.file) + ".log"));
+            log.line("Aurender recording log for " + t.file.getName());
+            log.line(String.format("take: %.1f s, %d frames (%.0f per second), %d ticks (%d to %d)", secs, t.frames,
+                    t.frames / Math.max(0.001, secs), tick - t.startTick, t.startTick, (long) tick));
+            if (SubFrameMod.rollingRecording && SubFrameMod.maxRecordMinutes > 0) {
+                log.line("rolling recording: only the last " + SubFrameMod.maxRecordMinutes + " min are saved");
+            }
             log.line(String.format("live frame gaps: longest %.1f ms, %d over 33 ms, %d over 100 ms (your game stalls would show here)",
-                    maxGapNs / 1e6, gapsOver33, gapsOver100));
+                    t.maxGapNs / 1e6, t.gapsOver33, t.gapsOver100));
             log.line("packets saved so far this session: " + packetsSaved + ", failed to save: " + packetsFailed
                     + (packetsFailed > 0 ? "  <-- these are missing from the recording" : ""));
-            log.line("particles recorded: " + particlesSaved);
+            log.line("particles recorded: " + t.particles);
             log.line("java " + System.getProperty("java.version") + ", mods: " + net.fabricmc.loader.api.FabricLoader.getInstance().getAllMods().size());
             StringBuilder mods = new StringBuilder();
             for (net.fabricmc.loader.api.ModContainer m : net.fabricmc.loader.api.FabricLoader.getInstance().getAllMods()) {
@@ -273,7 +452,7 @@ final class Recorder {
             }
             log.close();
             SubFrameMod.LOG.info(String.format("Take log: %.1f s, %d frames, longest live gap %.1f ms, %d packets failed",
-                    secs, takeFrames, maxGapNs / 1e6, packetsFailed));
+                    secs, t.frames, t.maxGapNs / 1e6, packetsFailed));
         } catch (Exception e) {
             SubFrameMod.LOG.error("Could not write the recording log", e);
         }
@@ -287,66 +466,180 @@ final class Recorder {
         }
     }
 
-    private void assemble(File out, File takeF) throws IOException {
-        DataOutputStream o = new DataOutputStream(new BufferedOutputStream(
+    // ---- saving -------------------------------------------------------------------------------------------------
+
+    /** Writes the file on its own thread (the client never waits for the disk), then closes the window. */
+    private void assemble(final File out, final TakeStore.Window w, final Done done) {
+        Thread a = new Thread(new Runnable() {
+            public void run() {
+                File part = new File(dir, "." + out.getName() + ".tmp");
+                try {
+                    spool.flushAndWait();
+                    write(part, w);
+                    if (!part.renameTo(out)) {
+                        throw new IOException("could not move the finished file to " + out);
+                    }
+                    done.saved(out);
+                } catch (Exception e) {
+                    SubFrameMod.LOG.error("Could not save " + out.getName(), e);
+                    part.delete();
+                    done.failed(e);
+                } finally {
+                    w.close();
+                    assemblers.remove(Thread.currentThread());
+                }
+            }
+        }, "Aurender-Assemble");
+        assemblers.add(a);
+        a.start();
+    }
+
+    /**
+     * One recording or replay file: the header (values as of the window's start, and the clock time of its first
+     * frame), the spooled packets minus the old world's (see {@link WorldChanges}), then the window's take records
+     * from its first tick record on, so the file starts with a full player state.
+     */
+    private void write(File out, TakeStore.Window w) throws IOException {
+        final byte[][] header = {null};
+        final int[] cut = {-1};
+        final long[] firstFrameT = {-1};
+        final int[] index = {0};
+        w.read(new TakeStore.Visitor() {
+            public boolean record(long t, byte[] rec) {
+                if (cut[0] < 0) {
+                    if (rec[0] == REC_HEADER) {
+                        header[0] = rec;
+                    } else if (rec[0] == REC_TICK) {
+                        cut[0] = index[0];
+                    }
+                } else if (rec[0] == REC_FRAME) {
+                    firstFrameT[0] = readLong(rec, 1);
+                    return false;
+                }
+                index[0]++;
+                return true;
+            }
+        });
+        if (firstFrameT[0] < 0) {
+            Throwable f = store.failure();
+            throw new IOException("nothing was recorded in that stretch" + (f != null ? " (" + f + ")" : ""));
+        }
+        long change = worldChanges.lastAtOrBefore(firstFrameT[0]);
+        final DataOutputStream o = new DataOutputStream(new BufferedOutputStream(
                 new GZIPOutputStream(new FileOutputStream(out), 1 << 16), 1 << 16));
+        int left = 0;
         try {
             o.writeInt(MAGIC);
             o.writeInt(VERSION);
-            o.writeUTF(playerName);
-            o.writeUTF(playerId);
-            o.writeFloat(fov);
-            o.writeInt(renderDistance);
-            o.writeBoolean(viewBobbing);
+            if (header[0] != null) {
+                DataInputStream h = new DataInputStream(new ByteArrayInputStream(header[0], 1, header[0].length - 1));
+                o.writeUTF(h.readUTF());
+                o.writeUTF(h.readUTF());
+                o.writeFloat(h.readFloat());
+                o.writeInt(h.readInt());
+                o.writeBoolean(h.readBoolean());
+            } else {
+                o.writeUTF(headerName == null ? "" : headerName);
+                o.writeUTF(headerId == null ? "" : headerId);
+                o.writeFloat(headerFov);
+                o.writeInt(headerRenderDistance);
+                o.writeBoolean(headerBobbing);
+            }
             o.writeLong(seed);
-            copyRecords(spoolFile, o);
-            copyRecords(takeF, o);
+            o.writeLong(wall0 + firstFrameT[0] / 1_000_000L);
+            left = copySpool(o, change, w.to());
+            final int from = cut[0];
+            index[0] = 0;
+            w.read(new TakeStore.Visitor() {
+                public boolean record(long t, byte[] rec) throws IOException {
+                    if (index[0]++ >= from && rec[0] != REC_HEADER) {
+                        o.writeInt(rec.length);
+                        o.write(rec);
+                    }
+                    return true;
+                }
+            });
         } finally {
             o.close();
         }
+        SubFrameMod.LOG.info("Wrote " + out.getName() + (left > 0 ? "; " + left + " packets of the world before the last world change left out" : ""));
     }
 
-    /** Copies whole records; a file that is still open ends abruptly, which just ends the copy. */
-    private static void copyRecords(File f, DataOutputStream out) throws IOException {
+    /**
+     * Copies the spooled records (a file still open just ends early), minus the old world's packets and those that
+     * came after the file's end (never played). Returns how many old-world packets were left out.
+     */
+    private int copySpool(DataOutputStream out, long worldChange, long fileEnd) throws IOException {
+        int left = 0;
         DataInputStream in = new DataInputStream(new BufferedInputStream(
-                new GZIPInputStream(new FileInputStream(f), 1 << 16), 1 << 16));
+                new GZIPInputStream(new FileInputStream(spoolFile), 1 << 16), 1 << 16));
         try {
             while (true) {
-                int len = in.readInt();
-                byte[] rec = new byte[len];
-                in.readFully(rec);
-                out.writeInt(len);
+                byte[] rec;
+                try {
+                    int len = in.readInt();
+                    rec = new byte[len];
+                    in.readFully(rec);
+                } catch (IOException end) {
+                    break; // end of the readable data
+                }
+                // a packet record: type, long t, int tick, int id, ...
+                if (rec[0] == REC_PACKET && rec.length >= 17) {
+                    long t = readLong(rec, 1);
+                    if (t > fileEnd) {
+                        continue;
+                    }
+                    if (t < worldChange && WorldChanges.describesOldWorld(readInt(rec, 13))) {
+                        left++;
+                        continue;
+                    }
+                }
+                out.writeInt(rec.length);
                 out.write(rec);
             }
-        } catch (IOException end) {
-            // end of the readable data
         } finally {
             in.close();
         }
+        return left;
     }
 
-    /** Packets and the join marker describe the world, so they always go to the spool; everything else only during a take. */
-    private void emit(int type, Body body) {
-        boolean world = type == REC_PACKET || type == REC_JOIN;
-        if (!world && !capturing) {
-            return;
+    private static long readLong(byte[] b, int at) {
+        long v = 0;
+        for (int i = 0; i < 8; i++) {
+            v = (v << 8) | (b[at + i] & 0xFF);
         }
+        return v;
+    }
+
+    private static int readInt(byte[] b, int at) {
+        return ((b[at] & 0xFF) << 24) | ((b[at + 1] & 0xFF) << 16) | ((b[at + 2] & 0xFF) << 8) | (b[at + 3] & 0xFF);
+    }
+
+    // ---- recording ----------------------------------------------------------------------------------------------
+
+    private static byte[] record(int type, Body body) {
         try {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             DataOutputStream d = new DataOutputStream(bos);
             d.writeByte(type);
             body.write(d);
-            byte[] rec = bos.toByteArray();
-            if (world) {
-                spool.add(rec);
-            } else {
-                RecordWriter t = take;
-                if (t != null) {
-                    t.add(rec);
-                }
-            }
+            return bos.toByteArray();
         } catch (IOException e) {
             throw new IllegalStateException(e);
+        }
+    }
+
+    /** Packets and the join marker describe the world, so they always go to the spool; the rest only while streaming. */
+    private void emit(int type, Body body) {
+        boolean world = type == REC_PACKET || type == REC_JOIN;
+        if (!world && !streaming) {
+            return;
+        }
+        byte[] rec = record(type, body);
+        if (world) {
+            spool.add(rec);
+        } else {
+            store.append(now(), rec);
         }
     }
 
@@ -453,6 +746,7 @@ final class Recorder {
         packetsSaved++;
         final long t = now();
         final int tk = tick;
+        worldChanges.packet(id, data, t);
         emit(REC_PACKET, new Body() {
             public void write(DataOutputStream d) throws IOException {
                 d.writeLong(t);
@@ -493,10 +787,13 @@ final class Recorder {
         }
         final long pseed = Determinism.mix(Determinism.mix(seed, tk), particleSeq++);
         ParticleState.reseed(fx, pseed);
-        if (!capturing) {
+        if (!streaming) {
             return;
         }
-        particlesSaved++;
+        Take t = current;
+        if (t != null) {
+            t.particles++;
+        }
         final int kx = ParticleState.quantise(fx.posX), ky = ParticleState.quantise(fx.posY), kz = ParticleState.quantise(fx.posZ);
         final String cls = fx.getClass().getName();
         ByteArrayOutputStream fields = new ByteArrayOutputStream();
@@ -520,7 +817,7 @@ final class Recorder {
      * arrived before this instant was applied before this tick and one that arrived after it was applied after.
      */
     void onTickStart() {
-        if (!capturing) {
+        if (!streaming) {
             return;
         }
         final int n = tick + 1;
@@ -569,6 +866,34 @@ final class Recorder {
         }
     }
 
+    /**
+     * Auto-split: a new world (Join Game, or a Respawn into another dimension) ends the recording and starts the
+     * next one. The client builds a new world object for exactly those, so a different object is a world change.
+     * Hypixel sends two quick respawns when it moves you, so the split waits until the new world is in place
+     * (world there, loading-terrain screen closed); the old recording ends where the first change was seen.
+     */
+    private void noticeWorldChange(Minecraft mc, EntityPlayerSP p) {
+        Object world = mc.theWorld;
+        if (world == null) {
+            return;
+        }
+        if (lastWorld != null && world != lastWorld && worldChangeT < 0) {
+            worldChangeT = now();
+        }
+        lastWorld = world;
+        if (worldChangeT < 0 || p == null || mc.currentScreen instanceof net.minecraft.client.gui.GuiDownloadTerrain) {
+            return;
+        }
+        long changeT = worldChangeT;
+        worldChangeT = -1;
+        Take t = current;
+        // a recording started during the change already belongs to the new world
+        if (SubFrameMod.autoSplit && t != null && t.startT < changeT) {
+            stopCapture(changeT, true, false);
+            startCapture(false, true);
+        }
+    }
+
     /** End of a client tick: the state after tick n is stored as snapshot n. */
     void onTick() {
         Minecraft mc = Minecraft.getMinecraft();
@@ -593,19 +918,37 @@ final class Recorder {
         }
         final EntityPlayerSP p = mc.thePlayer;
         final int n = ++tick;
+        noticeWorldChange(mc, p);
         if (SubFrameMod.autoRecord && !autoStarted && sawWorld && p != null) {
             autoStarted = true;
-            startCapture();
+            startCapture(false, false);
         }
         if (p != null) {
             trackScreens(mc, p);
         }
-        if (capturing && SubFrameMod.maxRecordMinutes > 0
-                && System.nanoTime() - takeStartNs >= SubFrameMod.maxRecordMinutes * 60_000_000_000L) {
+        Take t = current;
+        long maxNs = SubFrameMod.maxRecordMinutes * 60_000_000_000L;
+        if (t != null && maxNs > 0 && !SubFrameMod.rollingRecording && now() - t.startT >= maxNs) {
             chat("Reached the " + SubFrameMod.maxRecordMinutes + " min recording limit (Max recording length on the settings page).");
-            stopCapture();
+            stopCapture(now(), false, false);
         }
-        if (p == null || !capturing) {
+        updateStream();
+        if (!streaming) {
+            return;
+        }
+        header(false);
+        // whole segments older than anything still wanted go: the replay buffer's length, the recording's stretch
+        long nowT = now();
+        long keep = Long.MAX_VALUE;
+        t = current;
+        if (t != null) {
+            keep = recordingFrom(t, nowT);
+        }
+        if (SubFrameMod.replayBuffer) {
+            keep = Math.min(keep, nowT - SubFrameMod.replaySeconds * 1_000_000_000L);
+        }
+        store.keepFrom(keep);
+        if (p == null) {
             return;
         }
         final PlayerState s = PlayerState.capture(p);
@@ -620,22 +963,24 @@ final class Recorder {
     /** End of a rendered frame: the camera angles are applied by the mouse during the frame, so read them now. */
     void onFrame(float partial) {
         EntityPlayerSP p = Minecraft.getMinecraft().thePlayer;
-        if (p == null || !capturing) {
+        if (p == null || !streaming) {
             return;
         }
-        long nowNs = System.nanoTime();
-        if (lastFrameNs != 0) {
-            long gap = nowNs - lastFrameNs;
-            maxGapNs = Math.max(maxGapNs, gap);
-            if (gap > 33_000_000L) {
-                gapsOver33++;
+        Take take = current;
+        if (take != null) {
+            long nowNs = System.nanoTime();
+            if (take.lastFrameNs != 0) {
+                long gap = nowNs - take.lastFrameNs;
+                take.maxGapNs = Math.max(take.maxGapNs, gap);
+                if (gap > 33_000_000L) {
+                    take.gapsOver33++;
+                }
+                if (gap > 100_000_000L) {
+                    take.gapsOver100++;
+                }
             }
-            if (gap > 100_000_000L) {
-                gapsOver100++;
-            }
+            take.lastFrameNs = nowNs;
         }
-        lastFrameNs = nowNs;
-        takeFrames++;
         final long t = now();
         final double g = tick + partial;
         final float yaw = p.prevRotationYaw + (p.rotationYaw - p.prevRotationYaw) * partial;
@@ -657,9 +1002,11 @@ final class Recorder {
                 }
             }
         });
-        int index = frameCount++;
-        if (SubFrameMod.captureLive) {
-            LiveCapture.capture(finalFile, index);
+        if (take != null) {
+            int index = take.frames++;
+            if (SubFrameMod.captureLive) {
+                LiveCapture.capture(take.file, index);
+            }
         }
     }
 }

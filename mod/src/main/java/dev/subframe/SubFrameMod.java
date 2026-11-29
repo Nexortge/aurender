@@ -45,6 +45,18 @@ public final class SubFrameMod implements ClientModInitializer {
     static boolean asyncReadback = true;
     static boolean disableVignette;
     static boolean autoRecord;
+    /** At the max recording length, keep recording and keep only the last max length instead of stopping. */
+    static boolean rollingRecording;
+    /** Every world change ends the recording and starts the next one. */
+    static boolean autoSplit = true;
+    /** Recordings Aurender started by itself that are shorter than this are thrown away. */
+    static int minGameSeconds = 60;
+    /** Keep the last replay length of play ready for the save-replay key. Off until the player turns it on. */
+    static boolean replayBuffer;
+    static int replaySeconds = 20;
+    /** The sound when a replay is saved (ReplaySounds.NAMES), and the volume of it and of the failure sound (0-100). */
+    static String savedSound = "pling";
+    static int soundVolume = 50;
     static boolean showIndicator = true;
     /** Chests and other containers the recorded player opened are drawn over the replay picture (and so in renders). */
     static boolean showContainers = true;
@@ -336,6 +348,13 @@ public final class SubFrameMod implements ClientModInitializer {
         useRecordedSettings = bool(p, "useRecordedSettings", useRecordedSettings);
         asyncReadback = bool(p, "asyncReadback", asyncReadback);
         autoRecord = bool(p, "autoRecord", autoRecord);
+        rollingRecording = bool(p, "rollingRecording", rollingRecording);
+        autoSplit = bool(p, "autoSplit", autoSplit);
+        minGameSeconds = integer(p, "minGameSeconds", minGameSeconds, 0, Integer.MAX_VALUE);
+        replayBuffer = bool(p, "replayBuffer", replayBuffer);
+        replaySeconds = integer(p, "replaySeconds", replaySeconds, 1, Integer.MAX_VALUE);
+        savedSound = ReplaySounds.nameAt(ReplaySounds.indexOf(p.getProperty("savedSound", savedSound)));
+        soundVolume = integer(p, "soundVolume", soundVolume, 0, 100);
         crosshairOverlay = bool(p, "crosshairOverlay", crosshairOverlay);
         hevcLossless = bool(p, "hevcLossless", hevcLossless);
         showIndicator = bool(p, "showIndicator", showIndicator);
@@ -368,6 +387,13 @@ public final class SubFrameMod implements ClientModInitializer {
         p.setProperty("useRecordedSettings", Boolean.toString(useRecordedSettings));
         p.setProperty("asyncReadback", Boolean.toString(asyncReadback));
         p.setProperty("autoRecord", Boolean.toString(autoRecord));
+        p.setProperty("rollingRecording", Boolean.toString(rollingRecording));
+        p.setProperty("autoSplit", Boolean.toString(autoSplit));
+        p.setProperty("minGameSeconds", Integer.toString(minGameSeconds));
+        p.setProperty("replayBuffer", Boolean.toString(replayBuffer));
+        p.setProperty("replaySeconds", Integer.toString(replaySeconds));
+        p.setProperty("savedSound", savedSound);
+        p.setProperty("soundVolume", Integer.toString(soundVolume));
         p.setProperty("crosshairOverlay", Boolean.toString(crosshairOverlay));
         p.setProperty("hevcLossless", Boolean.toString(hevcLossless));
         p.setProperty("showIndicator", Boolean.toString(showIndicator));
@@ -407,6 +433,34 @@ public final class SubFrameMod implements ClientModInitializer {
             case "maxRecordMinutes":
                 maxRecordMinutes = integer(given, key, maxRecordMinutes, 0, 1440);
                 applied = Integer.toString(maxRecordMinutes);
+                break;
+            case "rollingRecording":
+                rollingRecording = bool(given, key, rollingRecording);
+                applied = Boolean.toString(rollingRecording);
+                break;
+            case "autoSplit":
+                autoSplit = bool(given, key, autoSplit);
+                applied = Boolean.toString(autoSplit);
+                break;
+            case "minGameSeconds":
+                minGameSeconds = integer(given, key, minGameSeconds, 0, Integer.MAX_VALUE);
+                applied = Integer.toString(minGameSeconds);
+                break;
+            case "replayBuffer":
+                replayBuffer = bool(given, key, replayBuffer);
+                applied = Boolean.toString(replayBuffer);
+                break;
+            case "replaySeconds":
+                replaySeconds = integer(given, key, replaySeconds, 1, Integer.MAX_VALUE);
+                applied = Integer.toString(replaySeconds);
+                break;
+            case "savedSound":
+                savedSound = ReplaySounds.nameAt(ReplaySounds.indexOf(given.getProperty(key)));
+                applied = savedSound;
+                break;
+            case "soundVolume":
+                soundVolume = integer(given, key, soundVolume, 0, 100);
+                applied = Integer.toString(soundVolume);
                 break;
             case "showIndicator":
                 showIndicator = bool(given, key, showIndicator);

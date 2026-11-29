@@ -5,8 +5,11 @@ import org.polyfrost.oneconfig.api.config.v1.Config;
 import org.polyfrost.oneconfig.api.config.v1.Property;
 import org.polyfrost.oneconfig.api.config.v1.Tree;
 import org.polyfrost.oneconfig.api.config.v1.Visualizer;
+import org.polyfrost.oneconfig.api.config.v1.annotations.Checkbox;
+import org.polyfrost.oneconfig.api.config.v1.annotations.Dropdown;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Keybind;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Number;
+import org.polyfrost.oneconfig.api.config.v1.annotations.Slider;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Switch;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Text;
 import org.polyfrost.oneconfig.api.event.v1.EventManager;
@@ -24,7 +27,7 @@ import java.io.File;
  * Aurender's settings page in the OneConfig menu (Mods, Utility). aurender.properties stays the settings file
  * (docs/adr/0002): when the page is built its fields are overwritten with the mod's current values, and every change
  * goes through {@link SubFrameMod#applySetting}, which applies it and saves it to the file. OneConfig's own
- * aurender.json is only a mirror, except for the two keys, which the properties file never held.
+ * aurender.json is only a mirror, except for the keys, which the properties file never held.
  * <p>
  * The page has three tabs: Settings, Recordings and Replays. Each list tab is one card ({@link LibraryList}, the only
  * Kotlin in Aurender) read from the Library whenever the OneConfig menu opens; double-clicking an entry opens the
@@ -33,7 +36,9 @@ import java.io.File;
 public final class AurenderConfig extends Config {
     /** The page's tabs are its categories: Settings, then one per Library kind. */
     private static final String SETTINGS = "Settings";
-    private static final String RECORDING = "Recording", KEYS = "Keys", ADVANCED = "Advanced";
+    private static final String RECORDING = "Recording", REPLAYS = "Replays", KEYS = "Keys", ADVANCED = "Advanced";
+    /** No upper limit (the player's wish): the largest whole number the field can hold. */
+    private static final float NO_MAX = Integer.MAX_VALUE;
 
     // Defaults match SubFrameMod's code defaults (what OneConfig's reset goes back to); onInitialized copies in the file's values.
 
@@ -47,6 +52,18 @@ public final class AurenderConfig extends Config {
             description = "A recording stops and saves itself after this long, so a forgotten one can't fill your disk. 0 = no limit.")
     public static int maxRecordMinutes = 60;
 
+    @Checkbox(title = "Keep only the last part", category = SETTINGS, subcategory = RECORDING,
+            description = "At the max recording length, keep recording and keep only the newest stretch of that length.")
+    public static boolean rollingRecording = false;
+
+    @Switch(title = "Auto-split", category = SETTINGS, subcategory = RECORDING,
+            description = "Every world change ends the recording and starts a new one, so each game is its own recording.")
+    public static boolean autoSplit = true;
+
+    @Number(title = "Minimum game time", category = SETTINGS, subcategory = RECORDING, min = 0, max = NO_MAX, unit = "s",
+            description = "Recordings Aurender started by itself that are shorter than this are thrown away.")
+    public static int minGameSeconds = 60;
+
     @Switch(title = "REC indicator", category = SETTINGS, subcategory = RECORDING,
             description = "Show the red REC mark on screen while recording.")
     public static boolean showIndicator = true;
@@ -54,6 +71,23 @@ public final class AurenderConfig extends Config {
     @Switch(title = "Show containers", category = SETTINGS, subcategory = RECORDING,
             description = "Draw the chests and inventories you opened while recording in the viewer and in videos.")
     public static boolean showContainers = true;
+
+    // ---- Replays -------------------------------------------------------------------------------------------------
+
+    @Switch(title = "Replay buffer", category = SETTINGS, subcategory = REPLAYS,
+            description = "Keep the last stretch of play ready, so the save replay key can save it.")
+    public static boolean replayBuffer = false;
+
+    @Number(title = "Replay length", category = SETTINGS, subcategory = REPLAYS, min = 1, max = NO_MAX, unit = "s")
+    public static int replaySeconds = 20;
+
+    /** Same order as ReplaySounds.NAMES. */
+    @Dropdown(title = "Saved sound", category = SETTINGS, subcategory = REPLAYS,
+            options = {"Pling", "XP orb", "Level up", "Click", "Harp", "Pop", "Off"})
+    public static int savedSound = 0;
+
+    @Slider(title = "Sound volume", category = SETTINGS, subcategory = REPLAYS, min = 0, max = 100, step = 1)
+    public static float soundVolume = 50;
 
     // ---- Keys (saved by OneConfig, mirrored to Minecraft's Controls menu; only while no screen is open) -----------
 
@@ -67,6 +101,12 @@ public final class AurenderConfig extends Config {
     public static OneConfigKeybind stopKey = KeybindHelper.builder()
             .key(Platform.compatibility().keys().getKeyF7())
             .action((Runnable) Recorder::stopKey)
+            .build();
+
+    @Keybind(title = "Save replay", category = SETTINGS, subcategory = KEYS)
+    public static OneConfigKeybind saveReplayKey = KeybindHelper.builder()
+            .key(Platform.compatibility().keys().getKeyPageUp())
+            .action((Runnable) Recorder::saveReplayKey)
             .build();
 
     // ---- Advanced ------------------------------------------------------------------------------------------------
@@ -98,6 +138,13 @@ public final class AurenderConfig extends Config {
         instance = this;
         saveOnChange("autoRecord");
         saveOnChange("maxRecordMinutes");
+        saveOnChange("rollingRecording");
+        saveOnChange("autoSplit");
+        saveOnChange("minGameSeconds");
+        saveOnChange("replayBuffer");
+        saveOnChange("replaySeconds");
+        saveOnChange("savedSound");
+        saveOnChange("soundVolume");
         saveOnChange("showIndicator");
         saveOnChange("showContainers");
         saveOnChange("ffmpegPath");
@@ -122,6 +169,13 @@ public final class AurenderConfig extends Config {
         switch (option) {
             case "autoRecord": return autoRecord;
             case "maxRecordMinutes": return maxRecordMinutes;
+            case "rollingRecording": return rollingRecording;
+            case "autoSplit": return autoSplit;
+            case "minGameSeconds": return minGameSeconds;
+            case "replayBuffer": return replayBuffer;
+            case "replaySeconds": return replaySeconds;
+            case "savedSound": return ReplaySounds.nameAt(savedSound);
+            case "soundVolume": return Math.round(soundVolume);
             case "showIndicator": return showIndicator;
             case "showContainers": return showContainers;
             case "ffmpegPath": return ffmpegPath;
@@ -137,6 +191,13 @@ public final class AurenderConfig extends Config {
         // aurender.properties wins over whatever OneConfig loaded from aurender.json
         autoRecord = SubFrameMod.autoRecord;
         maxRecordMinutes = SubFrameMod.maxRecordMinutes;
+        rollingRecording = SubFrameMod.rollingRecording;
+        autoSplit = SubFrameMod.autoSplit;
+        minGameSeconds = SubFrameMod.minGameSeconds;
+        replayBuffer = SubFrameMod.replayBuffer;
+        replaySeconds = SubFrameMod.replaySeconds;
+        savedSound = ReplaySounds.indexOf(SubFrameMod.savedSound);
+        soundVolume = SubFrameMod.soundVolume;
         showIndicator = SubFrameMod.showIndicator;
         showContainers = SubFrameMod.showContainers;
         ffmpegPath = SubFrameMod.ffmpegPath;

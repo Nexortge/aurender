@@ -31,7 +31,7 @@ final class Library {
         RECORDINGS("recordings", "recording", "Recordings", "Rec",
                 "No recordings yet. Press the start key in a world, then the stop key to save one."),
         REPLAYS("replays", "replay", "Replays", "Replay",
-                "No replays yet. They will appear here once the save-replay key exists.");
+                "No replays yet. Turn on the replay buffer, then press the save replay key in a world.");
 
         final String folder;
         /** "recording" / "replay", for messages. */

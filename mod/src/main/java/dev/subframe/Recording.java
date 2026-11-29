@@ -30,6 +30,8 @@ final class Recording {
     /** Client ticks completed when the world first existed; replay world ticks start counting here. */
     int joinTick;
     long seed;
+    /** Wall-clock time (epoch ms) of the first frame; -1 for files from before version 17, which did not save it. */
+    long clockMs = -1;
     /** Every particle class in the recording, and those that hold a reference that cannot be recorded. */
     final java.util.HashSet<String> classSeen = new java.util.HashSet<String>();
     final java.util.HashSet<String> nonInjectable = new java.util.HashSet<String>();
@@ -67,7 +69,7 @@ final class Recording {
                 throw new IOException("Not an Aurender recording: " + f);
             }
             int version = in.readInt();
-            if (version != Recorder.VERSION) {
+            if (version < Recorder.OLDEST_VERSION || version > Recorder.VERSION) {
                 throw new IOException("Unsupported recording version " + version);
             }
             r.playerName = in.readUTF();
@@ -77,6 +79,9 @@ final class Recording {
             r.renderDistance = in.readInt();
             r.viewBobbing = in.readBoolean();
             r.seed = in.readLong();
+            if (version >= 17) {
+                r.clockMs = in.readLong();
+            }
             r.readRecords(in);
         } finally {
             in.close();
