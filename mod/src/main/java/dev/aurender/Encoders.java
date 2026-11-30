@@ -3,29 +3,38 @@ package dev.aurender;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Picks the ffmpeg output settings. With "auto" (the default) the graphics card's NVENC encoder is used when ffmpeg
- * has it and a short test encode works: it is several times faster than x264 for raw high-fps output and does not
- * compete with the game for the CPU. Settings the user changed in the config always win.
+ * The ffmpeg output arguments of a render: the player's own (the encoder row of the render menu, {@code encoderArgs}) or,
+ * when that is empty, the automatic line for this PC: HEVC on an NVIDIA, AMD or Intel graphics card when ffmpeg has its
+ * encoder and a short test encode works (several times faster than the CPU and leaves the CPU to the game), else x264.
+ * The automatic line is normal, non-lossless video that opens everywhere; lossless is typing lossless arguments.
  */
 final class Encoders {
-    static final String CPU_BLENDED = "-c:v libx264 -preset medium -crf 12 -pix_fmt yuv420p";
-    static final String CPU_RAW = "-c:v libx264 -preset veryfast -qp 0 -pix_fmt yuv444p";
+    static final String CPU = "-c:v libx264 -preset medium -crf 12 -pix_fmt yuv420p";
     /**
-     * GPU encodes use constant QP (the same quantiser for every frame, like OBS's "CQP") plus NVENC's quality tuning:
-     * high-quality tuning, two-pass, look-ahead and adaptive quantisation. A constant-quality VBR target (-cq) spends far
-     * fewer bits for the same number: measured on real footage at 60 fps, -cq 8 gave 41 Mbit/s where QP 17 gave 65.
+     * NVIDIA: HEVC with constant-quality VBR and no bitrate cap (quality 20, lower = better), 8-bit 4:2:0 so every player,
+     * editor and phone opens it, tagged hvc1 for mp4. HEVC's level allows far higher frame rates than H.264's.
      */
-    private static final String TUNING = "-preset p5 -tune hq -multipass qres -rc-lookahead 20 -spatial-aq 1 -temporal-aq 1 -bf 2";
-    private static final String TUNING_PLAIN = "-preset p5";
+    static final String NVENC = "-c:v hevc_nvenc -preset p5 -tune hq -rc vbr -cq 20 -b:v 0 -pix_fmt yuv420p -tag:v hvc1";
+    private static final String NVENC_PLAIN = "-c:v hevc_nvenc -preset p5 -rc constqp -qp 20 -pix_fmt yuv420p -tag:v hvc1";
+    private static final String NVENC_H264 = "-c:v h264_nvenc -preset p5 -rc constqp -qp 20 -pix_fmt yuv420p";
+    /** The built-in defaults of the two rows before there was one (blended, raw): a config holding them means automatic. */
+    private static final String OLD_BLENDED = "-c:v libx264 -preset medium -crf 12 -pix_fmt yuv420p", // the same as CPU, kept frozen
+            OLD_RAW = "-c:v libx264 -preset veryfast -qp 0 -pix_fmt yuv444p";
 
-    private static String gpuBlended(boolean tuned) {
-        return "-c:v h264_nvenc " + (tuned ? TUNING : TUNING_PLAIN) + " -rc constqp -qp " + AurenderMod.gpuQp + " -pix_fmt yuv420p";
-    }
-
-    /** 4:4:4 keeps full colour resolution (sharp HUD text and crosshairs) and is what editors expect for raw high-fps frames. */
-    private static String gpuRaw(boolean tuned) {
-        return "-c:v h264_nvenc " + (tuned ? TUNING : TUNING_PLAIN) + " -rc constqp -qp " + AurenderMod.gpuQp
-                + " -profile:v high444p -pix_fmt yuv444p";
+    /**
+     * The encoder row from an older config's two rows (blended, raw): the old built-in defaults mean automatic (empty),
+     * anything the player typed is kept (blended first, as blending is on by default).
+     */
+    static String migrate(String blended, String raw) {
+        String b = blended == null ? "" : blended.trim();
+        String r = raw == null ? "" : raw.trim();
+        if (!b.isEmpty() && !b.equals(OLD_BLENDED)) {
+            return b;
+        }
+        if (!r.isEmpty() && !r.equals(OLD_RAW)) {
+            return r;
+        }
+        return "";
     }
 
     /**
@@ -83,29 +92,19 @@ final class Encoders {
         return ok;
     }
 
-    /** HEVC on the GPU: its level limits allow far higher frame rates than H.264's (e.g. 960 fps at 1080p). Null when ffmpeg or the driver refuse it. */
+    /** HEVC on an NVIDIA card (its level allows far higher frame rates than H.264's, e.g. 960 fps at 1080p). Null when ffmpeg or the driver refuse it. */
     static String hevcGpuArgs() {
-        // the same family of settings the "blur" tool's h265 preset and common high-quality NVENC setups use: slow preset, quality-targeted
-        // VBR with no bitrate cap, adaptive quantisation and 10-bit colour; the quality number is gpuQuality (lower = better)
-        if (AurenderMod.hevcLossless) {
-            String lossless = "-c:v hevc_nvenc -preset p7 -tune lossless -profile:v rext -pix_fmt yuv444p -tag:v hvc1";
-            if (probe(lossless)) {
-                return lossless;
-            }
+        if (probe(NVENC)) {
+            return NVENC;
         }
-        String best = "-c:v hevc_nvenc -preset p7 -tune hq -rc vbr -cq " + AurenderMod.gpuQp + " -b:v 0 -spatial-aq 1 -aq-strength 8 -temporal-aq 1"
-                + " -rc-lookahead 32 -profile:v main10 -pix_fmt p010le -tag:v hvc1";
-        if (probe(best)) {
-            return best;
-        }
-        String plain = "-c:v hevc_nvenc -preset p5 -rc constqp -qp " + AurenderMod.gpuQp + " -pix_fmt yuv420p -tag:v hvc1";
-        return probe(plain) ? plain : null;
+        return probe(NVENC_PLAIN) ? NVENC_PLAIN : null;
     }
 
     private static final java.util.Map<String, Boolean> probes = new java.util.concurrent.ConcurrentHashMap<String, Boolean>();
+    private static final java.util.Map<String, String> refusals = new java.util.concurrent.ConcurrentHashMap<String, String>();
 
     /** True if ffmpeg can encode a tiny test clip with these output arguments. Each distinct set is tried once. */
-    private static boolean probe(String outputArgs) {
+    static boolean probe(String outputArgs) {
         Boolean cached = probes.get(outputArgs);
         if (cached != null) {
             return cached;
@@ -124,27 +123,49 @@ final class Encoders {
             Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
             p.getOutputStream().close();
             final java.io.InputStream in = p.getInputStream();
-            new Thread(new Runnable() {
+            final StringBuilder said = new StringBuilder();
+            Thread reader = new Thread(new Runnable() {
                 public void run() {
                     try {
                         byte[] b = new byte[1024];
-                        while (in.read(b) > 0) {
-                            // discard
+                        int n;
+                        while ((n = in.read(b)) > 0) {
+                            synchronized (said) {
+                                said.append(new String(b, 0, n));
+                            }
                         }
                     } catch (java.io.IOException ignored) {
                     }
                 }
-            }).start();
+            });
+            reader.setDaemon(true);
+            reader.start();
             if (p.waitFor(15, TimeUnit.SECONDS)) {
                 ok = p.exitValue() == 0;
+                reader.join(1000);
             } else {
                 p.destroyForcibly();
+                synchronized (said) {
+                    said.append("no answer within 15 seconds");
+                }
+            }
+            if (!ok) {
+                synchronized (said) {
+                    refusals.put(outputArgs, said.toString().trim());
+                }
             }
         } catch (Exception e) {
             ok = false;
+            refusals.put(outputArgs, String.valueOf(e));
         }
         probes.put(outputArgs, ok);
         return ok;
+    }
+
+    /** What ffmpeg said when it refused these output arguments in {@link #probe}, else "". */
+    static String refusal(String outputArgs) {
+        String said = refusals.get(outputArgs);
+        return said == null ? "" : said;
     }
 
     /** Which GPU encoder family works here: "nvenc", "amf", "vaapi", "qsv", or "" for none. Found once with tiny test encodes. */
@@ -262,7 +283,7 @@ final class Encoders {
 
     /**
      * Output arguments for AMD (AMF, Windows), VAAPI (Linux, AMD or Intel) or Intel Quick Sync: constant QP at gpuQuality,
-     * HEVC where the card has it, else H.264. None of them has a lossless mode, so hevcLossless applies to NVENC only.
+     * HEVC where the card has it, else H.264.
      */
     private static String otherGpuArgs(String kind) {
         int q = AurenderMod.gpuQp;
@@ -285,71 +306,58 @@ final class Encoders {
         return null;
     }
 
-    /** The GPU arguments for this render: the tuned set if this ffmpeg and driver accept it, else plain constant QP, else null. */
-    private static String gpuArgs(boolean blended) {
-        String tuned = blended ? gpuBlended(true) : gpuRaw(true);
-        if (probe(tuned)) {
-            return tuned;
-        }
-        String plain = blended ? gpuBlended(false) : gpuRaw(false);
-        if (probe(plain)) {
-            AurenderMod.LOG.info("NVENC quality tuning is not supported here; using plain constant QP");
-            return plain;
-        }
-        return null;
-    }
+    /** The automatic line, once found (test encodes take a moment, so it is looked for once, off the game's thread when it can be). */
+    private static volatile String auto;
+    /** Set once the background look for the automatic line has started. */
+    private static final java.util.concurrent.atomic.AtomicBoolean looking = new java.util.concurrent.atomic.AtomicBoolean();
 
-    private static boolean customised(boolean blended) {
-        return blended ? !CPU_BLENDED.equals(AurenderMod.encoderArgs) : !CPU_RAW.equals(AurenderMod.rawEncoderArgs);
-    }
-
-    /** The ffmpeg output arguments for this render. */
-    static String args(boolean blended) {
-        if (customised(blended)) {
-            return blended ? AurenderMod.encoderArgs : AurenderMod.rawEncoderArgs;
+    /** The automatic line for this PC: the first GPU line that a test encode accepts, else x264. Blocks while it is looked for. */
+    static String autoArgs() {
+        String a = auto;
+        if (a != null) {
+            return a;
         }
-        String mode = AurenderMod.encoderMode;
-        boolean gpu = "gpu".equals(mode) || ("auto".equals(mode) && gpuAvailable());
-        String kind = gpu ? gpuKind() : "";
-        if (gpu && !kind.isEmpty() && !"nvenc".equals(kind)) {
-            String other = otherGpuArgs(kind);
-            if (other != null) {
-                return other;
+        synchronized (Encoders.class) {
+            if (auto != null) {
+                return auto;
             }
-            AurenderMod.LOG.warn("The " + gpuName(kind) + " encoder rejected these settings; using the CPU encoder");
-            return blended ? CPU_BLENDED : CPU_RAW;
-        }
-        if (gpu) {
-            if (AurenderMod.hevcLossless) {
-                // lossless HEVC for every GPU render (blended or raw), not only the very high frame rates
-                String lossless = hevcGpuArgs();
-                if (lossless != null) {
-                    return lossless;
+            String kind = gpuKind();
+            String found = null;
+            if ("nvenc".equals(kind)) {
+                found = hevcGpuArgs();
+                if (found == null && probe(NVENC_H264)) {
+                    found = NVENC_H264;
                 }
+            } else if (!kind.isEmpty()) {
+                found = otherGpuArgs(kind);
             }
-            String g = gpuArgs(blended);
-            if (g != null) {
-                return g;
+            if (found == null && !kind.isEmpty()) {
+                AurenderMod.LOG.warn("The " + gpuName(kind) + " encoder rejected every setting tried; using the CPU encoder");
             }
-            AurenderMod.LOG.warn("The GPU encoder rejected these settings; using the CPU encoder");
+            auto = found != null ? found : CPU;
+            AurenderMod.LOG.info("Automatic encoder arguments: " + auto);
+            return auto;
         }
-        return blended ? CPU_BLENDED : CPU_RAW;
     }
 
-    static String label() {
-        String mode = AurenderMod.encoderMode;
-        if ("cpu".equals(mode)) {
-            return "CPU";
+    /** The automatic line if it is known yet, else null; the first call starts looking for it in the background. */
+    static String autoArgsIfKnown() {
+        String a = auto;
+        if (a == null && looking.compareAndSet(false, true)) {
+            Thread t = new Thread(new Runnable() {
+                public void run() {
+                    autoArgs();
+                }
+            }, "Aurender-encoder-check");
+            t.setDaemon(true);
+            t.start();
         }
-        if ("gpu".equals(mode)) {
-            String kind = gpuKind;
-            return kind == null ? "GPU" : kind.isEmpty() ? "GPU (none)" : "GPU (" + kind.toUpperCase(java.util.Locale.ROOT) + ")";
-        }
-        return "Auto";
+        return a;
     }
 
-    static String nextMode() {
-        String mode = AurenderMod.encoderMode;
-        return "auto".equals(mode) ? "cpu" : "cpu".equals(mode) ? "gpu" : "auto";
+    /** The ffmpeg output arguments for a render: the encoder row, or the automatic line when it is empty. */
+    static String args() {
+        String own = AurenderMod.encoderArgs.trim();
+        return own.isEmpty() ? autoArgs() : own;
     }
 }

@@ -93,6 +93,11 @@ final class LiveCapture {
         }
     }
 
+    /** This frame is being saved for the diff test (the recorder then keeps its camera sample too). */
+    static boolean liveArmed() {
+        return liveArmed;
+    }
+
     /** End of the live frame (Recorder), with its recording time and what it was drawn with. */
     static void endFrame(File recording, long t, FrameDiff.Truth truth) {
         if (!liveArmed) {

@@ -650,6 +650,8 @@ final class Recorder {
     private final Inputs.Sampler inputSampler = new Inputs.Sampler();
     /** When the whole keyboard was last read (it is the costly part, so at most every 2 ms). */
     private long keyboardScanT = Long.MIN_VALUE / 2;
+    /** Which frames keep their camera sample (the camera sample rate). */
+    private final CameraSampler cameraSampler = new CameraSampler();
 
     private void emitInput(final InputTrack.Sample s) {
         // a frame's change may go when the disk is far behind (the tick's own sample puts it right); a tick's never does
@@ -1316,19 +1318,21 @@ final class Recorder {
         final float vignette = Minecraft.getMinecraft().ingameGUI.prevVignetteBrightness;
         final double[] probe = Probe.capture(partial);
         final long start = renderStart;
-        emit(REC_FRAME, new Body() {
-            public void write(DataOutputStream d) throws IOException {
-                d.writeLong(t);
-                d.writeDouble(g);
-                d.writeFloat(yaw);
-                d.writeFloat(pitch);
-                d.writeFloat(vignette);
-                d.writeLong(start);
-                for (double x : probe) {
-                    d.writeDouble(x);
+        if (cameraSampler.keep(t, AurenderMod.cameraRate, LiveCapture.liveArmed())) {
+            emit(REC_FRAME, new Body() {
+                public void write(DataOutputStream d) throws IOException {
+                    d.writeLong(t);
+                    d.writeDouble(g);
+                    d.writeFloat(yaw);
+                    d.writeFloat(pitch);
+                    d.writeFloat(vignette);
+                    d.writeLong(start);
+                    for (double x : probe) {
+                        d.writeDouble(x);
+                    }
                 }
-            }
-        });
+            });
+        }
         for (LookTrack.Sample s : lookChanges.frame(t, LiveLook.lookNow())) {
             emitLook(s);
         }

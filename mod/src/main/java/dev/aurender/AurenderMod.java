@@ -23,8 +23,6 @@ public final class AurenderMod implements ClientModInitializer {
 
     static int gpuQp = 17;
     static boolean crosshairOverlay = true;
-    /** High-fps (over H.264's limit) GPU exports use HEVC; true = lossless 4:4:4 (big files), false = quality-targeted 10-bit. */
-    static boolean hevcLossless = true;
     static int clientMenuKey = Keyboard.KEY_RSHIFT;
     static volatile long lastBeat;
     static int outputFps = 60;
@@ -40,7 +38,6 @@ public final class AurenderMod implements ClientModInitializer {
     static int maxSeconds;
     /** A recording stops and saves itself after this many minutes (a forgotten one can't fill the disk); 0 = never. */
     static int maxRecordMinutes = 60;
-    static String rawEncoderArgs = Encoders.CPU_RAW;
     static boolean useRecordedSettings;
     static boolean asyncReadback = true;
     static boolean disableVignette;
@@ -51,6 +48,8 @@ public final class AurenderMod implements ClientModInitializer {
     static boolean autoSplit = true;
     /** Recordings Aurender started by itself that are shorter than this are thrown away. */
     static int minGameSeconds = 60;
+    /** The camera is saved at most this often per second while recording (0 = every frame); renders blend between. */
+    static int cameraRate = 480;
     /** Keep the last replay length of play ready for the save-replay key. Off until the player turns it on. */
     static boolean replayBuffer;
     static int replaySeconds = 20;
@@ -69,8 +68,8 @@ public final class AurenderMod implements ClientModInitializer {
     static String ffmpegPath = "ffmpeg";
     /** The cursor drawn over replayed screens: empty = the desktop's, else a .png or Xcursor file (CursorImage). */
     static String cursorFile = "";
-    static String encoderArgs = Encoders.CPU_BLENDED;
-    static String encoderMode = "auto";
+    /** The render menu's encoder row: the ffmpeg output arguments of every render; empty = automatic (Encoders.autoArgs). */
+    static String encoderArgs = "";
     /** Linux VAAPI render node for AMD/Intel GPU encoding; empty = the first /dev/dri/renderD* there is. */
     static String vaapiDevice = "";
     /** Recordings and replays get the game's sound (SoundCapture): four tracks, the mic one only with recordMic. */
@@ -90,6 +89,7 @@ public final class AurenderMod implements ClientModInitializer {
             loadTestSettings();
             loadConfig();
             deleteStaleTemps();
+            Encoders.autoArgsIfKnown(); // finds the automatic encoder line in the background, so the render menu can show it
             if (SelfTest.enabled()) {
                 selfTest = new SelfTest();
             }
@@ -471,12 +471,12 @@ public final class AurenderMod implements ClientModInitializer {
         rollingRecording = bool(p, "rollingRecording", rollingRecording);
         autoSplit = bool(p, "autoSplit", autoSplit);
         minGameSeconds = integer(p, "minGameSeconds", minGameSeconds, 0, Integer.MAX_VALUE);
+        cameraRate = integer(p, "cameraRate", cameraRate, 0, Integer.MAX_VALUE);
         replayBuffer = bool(p, "replayBuffer", replayBuffer);
         replaySeconds = integer(p, "replaySeconds", replaySeconds, 1, Integer.MAX_VALUE);
         savedSound = ReplaySounds.nameAt(ReplaySounds.indexOf(p.getProperty("savedSound", savedSound)));
         soundVolume = integer(p, "soundVolume", soundVolume, 0, 100);
         crosshairOverlay = bool(p, "crosshairOverlay", crosshairOverlay);
-        hevcLossless = bool(p, "hevcLossless", hevcLossless);
         showIndicator = bool(p, "showIndicator", showIndicator);
         // "Show containers" (before live look 3) became the hide switch "Menus"
         if (p.containsKey("showContainers")) {
@@ -492,9 +492,18 @@ public final class AurenderMod implements ClientModInitializer {
         captureLive = bool(p, "captureLive", captureLive) || Boolean.getBoolean("aurender.diff");
         ffmpegPath = p.getProperty("ffmpegPath", ffmpegPath);
         cursorFile = p.getProperty("cursorFile", cursorFile);
-        encoderArgs = System.getProperty("aurender.encoderArgs", p.getProperty("encoderArgs", encoderArgs)).replace('~', ' ');
-        rawEncoderArgs = System.getProperty("aurender.rawEncoderArgs", p.getProperty("rawEncoderArgs", rawEncoderArgs)).replace('~', ' ');
-        encoderMode = p.getProperty("encoder", encoderMode);
+        // one encoder row since export-enc-args: the old blended and raw rows become it (their built-in defaults mean
+        // automatic), and the old Auto/CPU/GPU choice and the lossless default are no longer read
+        // (only once: a config without rawEncoderArgs is already the new one, and a typed old default stays typed)
+        encoderArgs = p.containsKey("rawEncoderArgs") ? Encoders.migrate(p.getProperty("encoderArgs"), p.getProperty("rawEncoderArgs"))
+                : p.getProperty("encoderArgs", encoderArgs).trim();
+        String devArgs = System.getProperty("aurender.encoderArgs");
+        if (devArgs != null) {
+            encoderArgs = devArgs.replace('~', ' ').trim();
+        }
+        for (String gone : new String[]{"rawEncoderArgs", "encoder", "hevcLossless"}) {
+            p.remove(gone);
+        }
         vaapiDevice = p.getProperty("vaapiDevice", vaapiDevice);
         recordSound = bool(p, "recordSound", recordSound);
         recordMic = bool(p, "recordMic", recordMic);
@@ -526,12 +535,12 @@ public final class AurenderMod implements ClientModInitializer {
         p.setProperty("rollingRecording", Boolean.toString(rollingRecording));
         p.setProperty("autoSplit", Boolean.toString(autoSplit));
         p.setProperty("minGameSeconds", Integer.toString(minGameSeconds));
+        p.setProperty("cameraRate", Integer.toString(cameraRate));
         p.setProperty("replayBuffer", Boolean.toString(replayBuffer));
         p.setProperty("replaySeconds", Integer.toString(replaySeconds));
         p.setProperty("savedSound", savedSound);
         p.setProperty("soundVolume", Integer.toString(soundVolume));
         p.setProperty("crosshairOverlay", Boolean.toString(crosshairOverlay));
-        p.setProperty("hevcLossless", Boolean.toString(hevcLossless));
         p.setProperty("showIndicator", Boolean.toString(showIndicator));
         for (String h : HIDE_SETTINGS) {
             p.setProperty(h, Boolean.toString(hide(h)));
@@ -540,14 +549,12 @@ public final class AurenderMod implements ClientModInitializer {
         p.setProperty("captureLive", Boolean.toString(captureLive));
         p.setProperty("ffmpegPath", ffmpegPath);
         p.setProperty("cursorFile", cursorFile);
-        p.setProperty("encoder", encoderMode);
         p.setProperty("vaapiDevice", vaapiDevice);
         p.setProperty("recordSound", Boolean.toString(recordSound));
         p.setProperty("recordMic", Boolean.toString(recordMic));
         p.setProperty("renderWidth", Integer.toString(renderWidth));
         p.setProperty("renderHeight", Integer.toString(renderHeight));
         p.setProperty("encoderArgs", encoderArgs);
-        p.setProperty("rawEncoderArgs", rawEncoderArgs);
         file.getParentFile().mkdirs();
         try (FileOutputStream out = new FileOutputStream(file)) {
             p.store(out, "Aurender settings");
@@ -559,8 +566,8 @@ public final class AurenderMod implements ClientModInitializer {
     /**
      * The settings page changed one setting: apply it with the same bounds as {@link #loadConfig()} and save that key
      * to aurender.properties (the file stays the settings; the page only mirrors it). Only that key is written, so
-     * export settings changed in the render menu for this session are neither saved nor reset. Returns the value
-     * as applied (clamped), for the page to show.
+     * export settings changed in the render menu for this session are neither saved nor reset (the encoder row is the
+     * one the render menu saves through here). Returns the value as applied (clamped), for the page to show.
      */
     static String applySetting(String key, String value) {
         Properties given = new Properties();
@@ -586,6 +593,10 @@ public final class AurenderMod implements ClientModInitializer {
             case "minGameSeconds":
                 minGameSeconds = integer(given, key, minGameSeconds, 0, Integer.MAX_VALUE);
                 applied = Integer.toString(minGameSeconds);
+                break;
+            case "cameraRate":
+                cameraRate = integer(given, key, cameraRate, 0, Integer.MAX_VALUE);
+                applied = Integer.toString(cameraRate);
                 break;
             case "replayBuffer":
                 replayBuffer = bool(given, key, replayBuffer);
@@ -614,6 +625,10 @@ public final class AurenderMod implements ClientModInitializer {
             case "cursorFile":
                 cursorFile = given.getProperty(key);
                 applied = cursorFile;
+                break;
+            case "encoderArgs":
+                encoderArgs = given.getProperty(key).trim();
+                applied = encoderArgs;
                 break;
             case "vaapiDevice":
                 vaapiDevice = given.getProperty(key);

@@ -51,7 +51,13 @@ final class ReplayManagerScreen extends GuiScreen {
     /** Back from the viewer or a render: the manager of the recording's kind, with it selected. */
     static void reopenOn(File recording) {
         Library.Kind k = Library.kindOf(recording);
-        Minecraft.getMinecraft().displayGuiScreen(new ReplayManagerScreen(k == null ? Library.Kind.RECORDINGS : k, recording));
+        ReplayManagerScreen m = new ReplayManagerScreen(k == null ? Library.Kind.RECORDINGS : k, recording);
+        String problem = Replay.renderProblem;
+        Replay.renderProblem = null;
+        if (problem != null) {
+            m.status = problem;
+        }
+        Minecraft.getMinecraft().displayGuiScreen(m);
     }
 
     private void reload(String keepName) {
@@ -167,7 +173,7 @@ final class ReplayManagerScreen extends GuiScreen {
                 try {
                     Recording r = Recording.load(f);
                     double secs = (r.endTime() - r.startTime()) / 1e9;
-                    text = String.format(Locale.ROOT, "%.1f s, %d frames recorded (%.0f per second), player %s",
+                    text = String.format(Locale.ROOT, "%.1f s, %d camera samples (%.0f per second), player %s",
                             secs, r.frameCount, r.frameCount / Math.max(0.001, secs), r.playerName == null ? "?" : r.playerName);
                 } catch (Throwable e) {
                     text = "could not read: " + e.getMessage();

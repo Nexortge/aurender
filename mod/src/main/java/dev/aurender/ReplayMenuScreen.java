@@ -18,14 +18,14 @@ final class ReplayMenuScreen extends GuiScreen {
     /** Frame blending intensity presets (the shutter: share of the gap to the next frame that each frame blurs). */
     private static final double[] INTENSITIES = {0.25, 0.5, 0.75, 1.0, 1.5, 2.0};
 
-    private static final int RESUME = 0, OPTIONS = 1, FPS_BTN = 2, SUB_BTN = 3, RENDER = 4, QUIT = 5, BLEND_BTN = 6, OUT_BTN = 7, ENC_BTN = 8, GAME_MENU_BTN = 9,
+    private static final int RESUME = 0, OPTIONS = 1, FPS_BTN = 2, SUB_BTN = 3, RENDER = 4, QUIT = 5, BLEND_BTN = 6, OUT_BTN = 7, GAME_MENU_BTN = 9,
             RES_BTN = 11, MENUS_BTN = 12, WEIGHT_BTN = 13, INTENSITY_BTN = 14;
     /** Render size presets (0 x 0 = the window's size); any other size is typed into the box beside the button. */
     private static final int[][] SIZES = {{0, 0}, {1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
     /** Same bounds as renderWidth/renderHeight in aurender.properties. */
     static final int MIN_SIZE = 16, MAX_W = 7680, MAX_H = 4320;
 
-    private GuiButton fpsButton, subButton, blendButton, outButton, encButton, resButton, menusButton, weightButton, intensityButton;
+    private GuiButton fpsButton, subButton, blendButton, outButton, resButton, menusButton, weightButton, intensityButton;
     /** Layout: where the title, the two column headings and the hint line go (two columns when the screen is wide enough). */
     private int titleY, headY, hintY, leftX, rightX;
     private boolean twoColumns;
@@ -39,6 +39,13 @@ final class ReplayMenuScreen extends GuiScreen {
     private GuiTextField fpsField;
     private int boxX, boxY;
     private static final int BOX_W = 48, BOX_H = 18;
+    /** The ffmpeg encoder arguments of every render: grey while it shows the automatic line, white once it is the player's own. */
+    private GuiTextField encField;
+    private int encX, encY;
+    private static final int ENC_W = 200;
+    private static final int AUTO_COLOUR = 0x909090, OWN_COLOUR = 0xE0E0E0;
+    /** The field shows the automatic line, which was not known yet when the menu opened. */
+    private boolean waitingForAuto;
 
     @Override
     public void initGui() {
@@ -97,20 +104,21 @@ final class ReplayMenuScreen extends GuiScreen {
         subButton = new GuiButton(SUB_BTN, x, y + 2 * pitch, 98, 20, "");
         intensityButton = new GuiButton(INTENSITY_BTN, x + 102, y + 2 * pitch, 98, 20, "");
         weightButton = new GuiButton(WEIGHT_BTN, x, y + 3 * pitch, 200, 20, "");
-        outButton = new GuiButton(OUT_BTN, x, y + 4 * pitch, 98, 20, "");
-        encButton = new GuiButton(ENC_BTN, x + 102, y + 4 * pitch, 98, 20, "");
+        encField = newField(encX = x + 1, encY = y + 4 * pitch + 1, ENC_W - 2, BOX_H);
+        encField.setMaxStringLength(Integer.MAX_VALUE);
+        resetEncField();
         resButton = new GuiButton(RES_BTN, x, y + 5 * pitch, 128, 20, "");
         resField = newField(resX = x + 134, resY = y + 5 * pitch + 1, RES_W, BOX_H);
         resField.setMaxStringLength(9);
         resetResField();
-        menusButton = new GuiButton(MENUS_BTN, x, y + 6 * pitch, 200, 20, "");
+        menusButton = new GuiButton(MENUS_BTN, x, y + 6 * pitch, 98, 20, "");
+        outButton = new GuiButton(OUT_BTN, x + 102, y + 6 * pitch, 98, 20, "");
         buttonList.add(fpsButton);
         buttonList.add(blendButton);
         buttonList.add(subButton);
         buttonList.add(intensityButton);
         buttonList.add(weightButton);
         buttonList.add(outButton);
-        buttonList.add(encButton);
         buttonList.add(resButton);
         buttonList.add(menusButton);
     }
@@ -162,7 +170,6 @@ final class ReplayMenuScreen extends GuiScreen {
         intensityButton.enabled = AurenderMod.blend;
         weightButton.displayString = "Weighting: " + (AurenderMod.blend ? BlendPlan.label(AurenderMod.weighting) : "n/a (blending off)");
         weightButton.enabled = AurenderMod.blend;
-        encButton.displayString = "Enc: " + Encoders.label();
         outButton.displayString = "Output: " + (AurenderMod.outputPng ? "PNG" : "video");
         menusButton.displayString = "Show menus: " + (AurenderMod.hideMenus ? "OFF" : "ON");
         resButton.displayString = "Size: " + (AurenderMod.renderWidth > 0 ? AurenderMod.renderWidth + "x" + AurenderMod.renderHeight
@@ -205,6 +212,38 @@ final class ReplayMenuScreen extends GuiScreen {
     private void resetResField() {
         resField.setText(renderWidth(mc) + "x" + renderHeight(mc));
         resField.setTextColor(0xE0E0E0);
+    }
+
+    /** The encoder row as it is in use: the player's own arguments, else the automatic line (grey; empty until it is known). */
+    private void resetEncField() {
+        String own = AurenderMod.encoderArgs.trim();
+        if (!own.isEmpty()) {
+            encField.setText(own);
+            encField.setTextColor(OWN_COLOUR);
+            waitingForAuto = false;
+        } else {
+            String auto = Encoders.autoArgsIfKnown();
+            encField.setText(auto == null ? "" : auto);
+            encField.setTextColor(AUTO_COLOUR);
+            waitingForAuto = auto == null;
+        }
+        encField.setCursorPosition(0);
+    }
+
+    /** Takes the typed arguments: empty (or the automatic line unchanged) = automatic. Saved for every render and restart. */
+    private void commitEncField() {
+        String typed = encField.getText().trim();
+        String auto = Encoders.autoArgsIfKnown();
+        String own = typed.isEmpty() || typed.equals(auto) ? "" : typed;
+        if (!own.equals(AurenderMod.encoderArgs)) {
+            AurenderMod.applySetting("encoderArgs", own);
+        }
+        resetEncField();
+    }
+
+    /** The encoder row's text (self-test). */
+    String encoderText() {
+        return encField.getText();
     }
 
     /** The size box's text (self-test). */
@@ -276,7 +315,7 @@ final class ReplayMenuScreen extends GuiScreen {
         if (AurenderMod.outputPng) {
             bytesPerPixel = 0.6; // measured 0.3 on a flat test world; busier scenes compress worse
             kind = "PNG images";
-        } else if (Encoders.gpuMaxFps("h264_nvenc", w, h) < fps && AurenderMod.hevcLossless) {
+        } else if (Encoders.lossless(AurenderMod.encoderArgs)) {
             bytesPerPixel = Math.min(0.4, 0.016 * Math.sqrt(5000.0 / fps)); // measured 0.016 at 5,000 fps, 1080p, lossless
             kind = "lossless HEVC video";
         } else {
@@ -421,10 +460,6 @@ final class ReplayMenuScreen extends GuiScreen {
             case GAME_MENU_BTN:
                 mc.displayGuiScreen(new ReplayPauseMenu());
                 break;
-            case ENC_BTN:
-                AurenderMod.encoderMode = Encoders.nextMode();
-                refreshLabels();
-                break;
             case RES_BTN: {
                 int i = 0;
                 while (i < SIZES.length && !(SIZES[i][0] == AurenderMod.renderWidth && SIZES[i][1] == AurenderMod.renderHeight)) {
@@ -457,6 +492,17 @@ final class ReplayMenuScreen extends GuiScreen {
 
     @Override
     protected void keyTyped(char typedChar, int keyCode) {
+        if (encField.isFocused() && keyCode != Keyboard.KEY_ESCAPE) {
+            if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
+                commitEncField();
+                encField.setFocused(false);
+                return;
+            }
+            encField.textboxKeyTyped(typedChar, keyCode);
+            encField.setTextColor(OWN_COLOUR);
+            waitingForAuto = false;
+            return;
+        }
         if (resField.isFocused() && keyCode != Keyboard.KEY_ESCAPE) {
             if (keyCode == Keyboard.KEY_RETURN || keyCode == Keyboard.KEY_NUMPADENTER) {
                 commitTypedSize();
@@ -493,6 +539,9 @@ final class ReplayMenuScreen extends GuiScreen {
             if (resField.isFocused()) {
                 commitTypedSize();
             }
+            if (encField.isFocused()) {
+                commitEncField();
+            }
             Replay r = Replay.active;
             if (r != null) {
                 mc.displayGuiScreen(r.screen());
@@ -511,7 +560,12 @@ final class ReplayMenuScreen extends GuiScreen {
         if (resField.isFocused() && !inRes) {
             commitTypedSize();
         }
+        boolean inEnc = overEnc(mouseX, mouseY);
+        if (encField.isFocused() && !inEnc) {
+            commitEncField();
+        }
         super.mouseClicked(mouseX, mouseY, button);
+        encField.mouseClicked(mouseX, mouseY, button);
         boolean wasRes = resField.isFocused();
         resField.mouseClicked(mouseX, mouseY, button);
         if (!wasRes && resField.isFocused()) {
@@ -531,6 +585,10 @@ final class ReplayMenuScreen extends GuiScreen {
     public void updateScreen() {
         fpsField.updateCursorCounter();
         resField.updateCursorCounter();
+        encField.updateCursorCounter();
+        if (waitingForAuto && !encField.isFocused() && Encoders.autoArgsIfKnown() != null) {
+            resetEncField();
+        }
     }
 
     @Override
@@ -540,6 +598,9 @@ final class ReplayMenuScreen extends GuiScreen {
         }
         if (resField.isFocused()) {
             commitTypedSize();
+        }
+        if (encField.isFocused()) {
+            commitEncField();
         }
         Keyboard.enableRepeatEvents(false);
     }
@@ -555,6 +616,7 @@ final class ReplayMenuScreen extends GuiScreen {
         super.drawScreen(mouseX, mouseY, partialTicks);
         fpsField.drawTextBox();
         resField.drawTextBox();
+        encField.drawTextBox();
         String hint = hintAt(mouseX, mouseY);
         if (hint != null) {
             drawCenteredString(fontRendererObj, hint, width / 2, hintY, 0xA0A0A0);
@@ -563,6 +625,10 @@ final class ReplayMenuScreen extends GuiScreen {
 
     /** The help line for what the mouse is over (or the box being typed in), else null. */
     String hintAt(int mouseX, int mouseY) {
+        if (overEnc(mouseX, mouseY) || encField.isFocused()) {
+            String line = encField.getText().trim();
+            return line.isEmpty() ? null : fontRendererObj.trimStringToWidth(line, width - 8);
+        }
         if (mouseX >= resX && mouseX < resX + RES_W && mouseY >= resY && mouseY < resY + BOX_H || resField.isFocused()) {
             return "Type any size, like 3840x2160 (up to " + MAX_W + "x" + MAX_H + "), Enter to set";
         }
@@ -579,6 +645,10 @@ final class ReplayMenuScreen extends GuiScreen {
             return "Moments averaged into each frame: more = smoother blur, longer render";
         }
         return null;
+    }
+
+    private boolean overEnc(int x, int y) {
+        return x >= encX && x < encX + ENC_W - 2 && y >= encY && y < encY + BOX_H;
     }
 
     private static boolean over(int bx, int by, int bw, int x, int y) {

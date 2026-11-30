@@ -66,6 +66,10 @@ public final class AurenderConfig extends Config {
             description = "Recordings Aurender started by itself that are shorter than this are thrown away.")
     public static int minGameSeconds = 60;
 
+    @Number(title = "Camera sample rate", category = SETTINGS, subcategory = RECORDING, min = 0, max = NO_MAX, unit = "/s",
+            description = "How often per second the camera is saved. Lower = smaller recordings; renders blend between. 0 = every frame.")
+    public static int cameraRate = 480;
+
     @Switch(title = "REC indicator", category = SETTINGS, subcategory = RECORDING,
             description = "Show the red REC mark on screen while recording.")
     public static boolean showIndicator = true;
@@ -181,6 +185,7 @@ public final class AurenderConfig extends Config {
         saveOnChange("rollingRecording");
         saveOnChange("autoSplit");
         saveOnChange("minGameSeconds");
+        saveOnChange("cameraRate");
         saveOnChange("replayBuffer");
         saveOnChange("replaySeconds");
         saveOnChange("savedSound");
@@ -217,6 +222,7 @@ public final class AurenderConfig extends Config {
             case "rollingRecording": return rollingRecording;
             case "autoSplit": return autoSplit;
             case "minGameSeconds": return minGameSeconds;
+            case "cameraRate": return cameraRate;
             case "replayBuffer": return replayBuffer;
             case "replaySeconds": return replaySeconds;
             case "savedSound": return ReplaySounds.nameAt(savedSound);
@@ -250,6 +256,7 @@ public final class AurenderConfig extends Config {
         rollingRecording = AurenderMod.rollingRecording;
         autoSplit = AurenderMod.autoSplit;
         minGameSeconds = AurenderMod.minGameSeconds;
+        cameraRate = AurenderMod.cameraRate;
         replayBuffer = AurenderMod.replayBuffer;
         replaySeconds = AurenderMod.replaySeconds;
         savedSound = ReplaySounds.indexOf(AurenderMod.savedSound);

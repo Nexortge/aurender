@@ -315,6 +315,14 @@ final class Replay {
 
     /** How the last replay ended ("finished", "error", "closed", ...): read by RenderJob. */
     static volatile String lastFinish;
+    /** Why the last render stopped early, for the player (the replay manager shows it), else null. */
+    static volatile String renderProblem;
+    /** The ffmpeg output arguments were refused: the one message the player gets for it. */
+    static final String REFUSED = "The render stopped: ffmpeg refused the encoder arguments";
+    /** A render lifted the frame limit (renders draw as fast as they can); the player's own goes back at the end. */
+    private boolean uncapped;
+    /** Set when the render has to stop at the next frame (ffmpeg quit): the reason it ends with. */
+    private String stopWhy;
 
     /**
      * Renders part of a recording into the given video (RenderJob, for the replay editor). The range is the job's own:
@@ -387,7 +395,6 @@ final class Replay {
         GameSettings gs = mc.gameSettings;
         savedView = gs.thirdPersonView;
         savedHideGui = gs.hideGUI;
-        savedFramerate = gs.limitFramerate;
         savedVsync = gs.enableVsync;
         if (savedTitle == null) {
             savedTitle = Display.getTitle();
@@ -410,7 +417,9 @@ final class Replay {
         if (RenderJob.active()) {
             RenderLook.applySettings(gs);
         }
-        gs.limitFramerate = 260;
+        if (!preview) {
+            uncap();
+        }
         gs.enableVsync = false;
         Display.setVSyncEnabled(false);
 
@@ -1029,6 +1038,10 @@ final class Replay {
             diffStep();
             return;
         }
+        if (stopWhy != null) {
+            finish(stopWhy);
+            return;
+        }
         double tEnd = rangeStartT + (frameIndex + 1) * frameDur;
         boolean capped = AurenderMod.maxSeconds > 0 && frameIndex * frameDur >= AurenderMod.maxSeconds * 1e9;
         if (tEnd > rangeEndT || capped) {
@@ -1120,6 +1133,13 @@ final class Replay {
             AurenderMod.LOG.error("Writing frame failed", e);
             if (rlog != null) {
                 rlog.important("frame " + frameIndex + ": WRITING THE FRAME FAILED: " + e);
+            }
+            if (sink instanceof FfmpegSink) {
+                // ffmpeg quit (its reason is logged as "ffmpeg: ..."): arguments it took in the small test but not at
+                // this size, frame rate or file type. The render stops at the next frame instead of drawing for nothing
+                AurenderMod.LOG.error("[render] " + REFUSED + " (ffmpeg stopped taking frames): " + encoderUsed);
+                renderProblem = REFUSED + ".";
+                stopWhy = "error: ffmpeg refused the encoder arguments";
             }
             sink = null;
         }
@@ -1347,11 +1367,25 @@ final class Replay {
     /** Renders the whole recording to an mp4 with the current settings and the output fps / subframes from the menu. */
     void startRender() {
         readRenderSettings();
+        uncap();
         restart(false);
     }
 
     ReplayScreen screen() {
         return screen;
+    }
+
+    /**
+     * Renders draw as fast as the game can: the frame limit goes to the FPS slider's maximum, which the game reads as
+     * "no limit" (260 in plain Minecraft, more where a mod widens the slider). The viewer keeps the player's own limit.
+     */
+    private void uncap() {
+        GameSettings gs = mc.gameSettings;
+        if (!uncapped) {
+            savedFramerate = gs.limitFramerate;
+            uncapped = true;
+        }
+        gs.limitFramerate = (int) GameSettings.Options.FRAMERATE_LIMIT.getValueMax();
     }
 
     void quit() {
@@ -1393,10 +1427,17 @@ final class Replay {
                     File dir = new File(outFile.getParentFile(), outFile.getName().replaceAll("\\.mp4$", "") + "-frames");
                     sink = new PngSink(dir, w, h, outFps);
                 } else {
-                    String args = Encoders.args(AurenderMod.blend || forcedBlend);
+                    String args = Encoders.args();
+                    if (!Encoders.probe(args)) {
+                        AurenderMod.LOG.error("[render] " + REFUSED + ": " + args + "; ffmpeg said: " + Encoders.refusal(args));
+                        renderProblem = REFUSED + ".";
+                        finish("error: ffmpeg refused the encoder arguments");
+                        return;
+                    }
                     // H.264 level 6.2 (the top one NVENC accepts) allows about 4.18 M macroblocks per second: raw high-fps renders
                     // (e.g. 960 fps at 1080p) exceed it and NVENC fails with "Invalid Level", leaving an empty file
-                    if (args.contains("h264_nvenc") && Encoders.gpuMaxFps(args, w, h) < outFps) {
+                    // (only the automatic line: the player's own arguments are used as typed)
+                    if (AurenderMod.encoderArgs.trim().isEmpty() && args.contains("h264_nvenc") && Encoders.gpuMaxFps(args, w, h) < outFps) {
                         String hevc = Encoders.hevcGpuArgs();
                         if (hevc != null) {
                             AurenderMod.LOG.warn("[render] " + outFps + " fps at " + w + "x" + h + " is above H.264's limit; using HEVC on the GPU");
@@ -2336,7 +2377,10 @@ final class Replay {
             savedFboEnable = null;
         }
         gs.hideGUI = savedHideGui;
-        gs.limitFramerate = savedFramerate;
+        if (uncapped) {
+            gs.limitFramerate = savedFramerate;
+            uncapped = false;
+        }
         gs.enableVsync = savedVsync;
         Display.setVSyncEnabled(savedVsync);
         System.clearProperty("luka.rendering");
