@@ -101,6 +101,7 @@ final class Recording {
             in.close();
         }
         r.computeApplied();
+        r.keepPristine();
         r.look.finish();
         r.inputs.finish();
         r.screens.finish();
@@ -332,6 +333,41 @@ final class Recording {
     long tickStartTime(int n) {
         Long t = tickStart.get(n);
         return t == null ? -1 : t;
+    }
+
+    /** The recorded particles as loaded: a playthrough claims (removes) them, a fresh start puts them all back. */
+    private final java.util.HashMap<String, java.util.ArrayList<ParticleState.Rec>> particlesLoaded =
+            new java.util.HashMap<String, java.util.ArrayList<ParticleState.Rec>>();
+    private final java.util.TreeMap<Integer, java.util.HashSet<String>> keysLoaded = new java.util.TreeMap<Integer, java.util.HashSet<String>>();
+
+    private void keepPristine() {
+        for (java.util.Map.Entry<String, java.util.ArrayList<ParticleState.Rec>> e : particles.entrySet()) {
+            particlesLoaded.put(e.getKey(), new java.util.ArrayList<ParticleState.Rec>(e.getValue()));
+        }
+        for (java.util.Map.Entry<Integer, java.util.HashSet<String>> e : keysByTick.entrySet()) {
+            keysLoaded.put(e.getKey(), new java.util.HashSet<String>(e.getValue()));
+        }
+    }
+
+    /**
+     * A fresh start of the replay (the first one, a restart, a jump back, a render after watching): every recorded
+     * particle and particle burst is there to be claimed again. Without this a second playthrough had none of them, so
+     * the sparks of the player's own hits were missing from renders made after watching.
+     */
+    void resetClaims() {
+        particles.clear();
+        for (java.util.Map.Entry<String, java.util.ArrayList<ParticleState.Rec>> e : particlesLoaded.entrySet()) {
+            particles.put(e.getKey(), new java.util.ArrayList<ParticleState.Rec>(e.getValue()));
+        }
+        keysByTick.clear();
+        for (java.util.Map.Entry<Integer, java.util.HashSet<String>> e : keysLoaded.entrySet()) {
+            keysByTick.put(e.getKey(), new java.util.HashSet<String>(e.getValue()));
+        }
+        for (java.util.List<int[]> l : emitters.values()) {
+            for (int[] e : l) {
+                e[2] = 0;
+            }
+        }
     }
 
     /** Removes and returns the recorded particles up to this tick that no replayed spawn claimed. */

@@ -489,7 +489,9 @@ public final class AurenderMod implements ClientModInitializer {
             setHide(h, bool(p, h, hide(h)));
         }
         disableVignette = bool(p, "disableVignette", disableVignette);
-        captureLive = bool(p, "captureLive", captureLive) || Boolean.getBoolean("aurender.diff");
+        // the file keeps the player's own value: -Daurender.diff (a self-test switch) turns it on for this run only
+        boolean captureInFile = bool(p, "captureLive", false);
+        captureLive = captureInFile || Boolean.getBoolean("aurender.diff");
         ffmpegPath = p.getProperty("ffmpegPath", ffmpegPath);
         cursorFile = p.getProperty("cursorFile", cursorFile);
         // one encoder row since export-enc-args: the old blended and raw rows become it (their built-in defaults mean
@@ -546,7 +548,7 @@ public final class AurenderMod implements ClientModInitializer {
             p.setProperty(h, Boolean.toString(hide(h)));
         }
         p.setProperty("disableVignette", Boolean.toString(disableVignette));
-        p.setProperty("captureLive", Boolean.toString(captureLive));
+        p.setProperty("captureLive", Boolean.toString(captureInFile));
         p.setProperty("ffmpegPath", ffmpegPath);
         p.setProperty("cursorFile", cursorFile);
         p.setProperty("vaapiDevice", vaapiDevice);

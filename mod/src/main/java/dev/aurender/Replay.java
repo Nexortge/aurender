@@ -215,6 +215,9 @@ final class Replay {
     private float lastPartial;
     /** Particles alive at each output frame, by recording second: {live sum, replay sum, frames} (render log). */
     private final java.util.TreeMap<Integer, long[]> aliveBySecond = new java.util.TreeMap<Integer, long[]>();
+    /** Sharpness sparks (EntityCrit2FX) at each output frame, by quarter second of the recording (render log, developer check):
+     *  {frames, alive, age sum, max age sum, scale sum (x1000), celeritas-invisible, alpha sum (x1000)}. */
+    private final java.util.TreeMap<Integer, long[]> sparksByQuarter = new java.util.TreeMap<Integer, long[]>();
     private int particlesMatched, particlesUnmatched, emittersInjected, particlesInjected, particlesInjectFailed;
     private final java.util.TreeMap<String, int[]> particleStats = new java.util.TreeMap<String, int[]>();
 
@@ -438,6 +441,13 @@ final class Replay {
     /** Builds the fake connection and joins the recorded world. Also used to restart from the beginning. */
     private void connect() {
         packetIdx = 0;
+        // every start is a fresh playthrough: all recorded particles and bursts can be claimed again, and the render
+        // log's particle numbers describe this playthrough only
+        rec.resetClaims();
+        particleStats.clear();
+        aliveBySecond.clear();
+        sparksByQuarter.clear();
+        particlesMatched = particlesUnmatched = emittersInjected = particlesInjected = particlesInjectFailed = 0;
         recordedContainer = null;
         ownSlots = null;
         ownSlotsLeft = 0;
@@ -2233,7 +2243,52 @@ final class Replay {
         s[0] += rec.liveParticlesAt(t);
         s[1] += Probe.particleCount();
         s[2]++;
+        countSparks(t);
     }
+
+    private void countSparks(long t) {
+        int quarter = (int) ((t - rec.startTime()) / 250_000_000L);
+        long[] q = sparksByQuarter.get(quarter);
+        if (q == null) {
+            q = new long[7];
+            sparksByQuarter.put(quarter, q);
+        }
+        q[0]++;
+        try {
+            java.util.List<?>[][] layers = Reflect.get(net.minecraft.client.particle.EffectRenderer.class, mc.effectRenderer,
+                    "fxLayers", "field_78876_b", "f_71918941");
+            for (java.util.List<?>[] layer : layers) {
+                for (java.util.List<?> l : layer) {
+                    for (Object o : l) {
+                        if (!(o instanceof net.minecraft.client.particle.EntityCrit2FX)) {
+                            continue;
+                        }
+                        net.minecraft.client.particle.EntityFX f = (net.minecraft.client.particle.EntityFX) o;
+                        q[1]++;
+                        q[2] += Reflect.<Integer>get(net.minecraft.client.particle.EntityFX.class, f, "particleAge", "field_70546_d", "f_79870834");
+                        q[3] += Reflect.<Integer>get(net.minecraft.client.particle.EntityFX.class, f, "particleMaxAge", "field_70547_e", "f_89727493");
+                        q[4] += (long) (1000 * Reflect.<Float>get(net.minecraft.client.particle.EntityFX.class, f, "particleScale", "field_70544_f", "f_11203543"));
+                        q[6] += (long) (1000 * f.getAlpha());
+                        try {
+                            java.lang.reflect.Field v = net.minecraft.client.particle.EntityFX.class.getDeclaredField("celeritas$visible");
+                            v.setAccessible(true);
+                            if (!v.getBoolean(f)) {
+                                q[5]++;
+                            }
+                        } catch (NoSuchFieldException ignored) {
+                            // no Celeritas
+                        }
+                    }
+                }
+            }
+        } catch (Throwable e) {
+            if (sparkErrors++ < 3) {
+                AurenderMod.LOG.warn("spark count: " + e);
+            }
+        }
+    }
+
+    private int sparkErrors;
 
     /** Particle bookkeeping of a render, written to the render log: what the recording had and what the replay made of it. */
     private void logParticleSummary() {
@@ -2272,6 +2327,16 @@ final class Replay {
         for (long[] s : aliveBySecond.values()) {
             live += s[0];
             replay += s[1];
+        }
+        rlog.important("SPARKS (EntityCrit2FX) per quarter second of the recording, averaged over this render's frames:");
+        for (java.util.Map.Entry<Integer, long[]> e : sparksByQuarter.entrySet()) {
+            long[] q = e.getValue();
+            if (q[1] == 0) {
+                continue;
+            }
+            rlog.line(String.format(java.util.Locale.ROOT, "  %.2f s: alive %.1f, age %.2f, max age %.2f, scale %.3f, alpha %.3f, celeritas-invisible %.1f",
+                    e.getKey() / 4.0, q[1] / (double) q[0], q[2] / (double) q[1], q[3] / (double) q[1], q[4] / 1000.0 / q[1],
+                    q[6] / 1000.0 / q[1], q[5] / (double) q[0]));
         }
         if (live == 0) {
             rlog.important("PARTICLES ALIVE live vs replay: the recording has no live count (made before it was saved)");

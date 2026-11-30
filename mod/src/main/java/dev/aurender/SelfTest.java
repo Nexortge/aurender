@@ -247,6 +247,15 @@ final class SelfTest {
                 }
                 break;
             case REPLAYING:
+                if (RENDERREC != null && Replay.active == null && timer > 20 && Integer.getInteger("aurender.render.fps2") != null
+                        && AurenderMod.outputFps != Integer.getInteger("aurender.render.fps2")) {
+                    // a second render of the same recording at another frame rate (A/B of frame-rate effects)
+                    AurenderMod.outputFps = Integer.getInteger("aurender.render.fps2");
+                    AurenderMod.LOG.info("[render] rendering again at " + AurenderMod.outputFps + " fps");
+                    Replay.start(new File(RENDERREC));
+                    timer = 0;
+                    break;
+                }
                 if (VIEWER && Replay.active != null && Replay.active.isPreview() && timer == 200) {
                     // what a user does in the viewer: change options, pick 240 fps, press render
                     AurenderMod.LOG.info("[selftest] viewer: changing fov and render distance, rendering at 240 fps");
