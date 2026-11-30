@@ -761,14 +761,28 @@ final class Replay {
     /** Applies recorded packets that arrived while the live game had completed at most this many ticks. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void processPacketsByTick(int maxTick) {
+        int lastTick = Integer.MIN_VALUE;
         while (packetIdx < rec.packets.size() && rec.packets.get(packetIdx).tick <= maxTick) {
             Recording.Pkt p = rec.packets.get(packetIdx++);
             if (p.id == 0x3F && recorderMarker(p.data)) {
                 continue;
             }
+            if (p.tick != lastTick) {
+                // a tick ran here live: entities that died or unloaded leave now, as they did then (EntityPurge)
+                purgeEntities();
+                lastTick = p.tick;
+            }
             applyRecorded(p);
         }
         drainOutbound();
+    }
+
+    private void purgeEntities() {
+        net.minecraft.client.multiplayer.WorldClient w = mc.theWorld;
+        if (w != null) {
+            final dev.aurender.mixin.WorldAccessor a = (dev.aurender.mixin.WorldAccessor) w;
+            EntityPurge.run(w, a.aurender$getUnloadedEntityList(), a::aurender$onEntityRemoved);
+        }
     }
 
     private void tickOnce() {
