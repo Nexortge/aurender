@@ -16,28 +16,9 @@ final class Probe {
     private Probe() {
     }
 
-    /** How many particles the game has alive right now (every layer), or 0 when they cannot be read. */
-    static int particleCount() {
-        try {
-            java.util.List<?>[][] layers = Reflect.get(net.minecraft.client.particle.EffectRenderer.class,
-                    Minecraft.getMinecraft().effectRenderer, "fxLayers", "field_78876_b", "f_71918941");
-            int count = 0;
-            for (java.util.List<?>[] layer : layers) {
-                for (java.util.List<?> l : layer) {
-                    count += l.size();
-                }
-            }
-            return count;
-        } catch (Throwable t) {
-            return 0;
-        }
-    }
-
     static double[] capture(float partial) {
         double[] v = new double[SIZE];
         if (!AurenderMod.captureLive) {
-            // only the particle count, always: renders compare it with the replay's (a few list sizes, nothing more)
-            v[19] = particleCount();
             return v;
         }
         Minecraft mc = Minecraft.getMinecraft();

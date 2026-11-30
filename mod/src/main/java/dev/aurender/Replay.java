@@ -213,11 +213,6 @@ final class Replay {
     /** The last diff test's totals (read by the self-test), or null. */
     static volatile FrameDiff.Result lastDiff;
     private float lastPartial;
-    /** Particles alive at each output frame, by recording second: {live sum, replay sum, frames} (render log). */
-    private final java.util.TreeMap<Integer, long[]> aliveBySecond = new java.util.TreeMap<Integer, long[]>();
-    /** Sharpness sparks (EntityCrit2FX) at each output frame, by quarter second of the recording (render log, developer check):
-     *  {frames, alive, age sum, max age sum, scale sum (x1000), celeritas-invisible, alpha sum (x1000)}. */
-    private final java.util.TreeMap<Integer, long[]> sparksByQuarter = new java.util.TreeMap<Integer, long[]>();
     private int particlesMatched, particlesUnmatched, emittersInjected, particlesInjected, particlesInjectFailed;
     private final java.util.TreeMap<String, int[]> particleStats = new java.util.TreeMap<String, int[]>();
 
@@ -445,8 +440,6 @@ final class Replay {
         // log's particle numbers describe this playthrough only
         rec.resetClaims();
         particleStats.clear();
-        aliveBySecond.clear();
-        sparksByQuarter.clear();
         particlesMatched = particlesUnmatched = emittersInjected = particlesInjected = particlesInjectFailed = 0;
         recordedContainer = null;
         ownSlots = null;
@@ -1100,10 +1093,8 @@ final class Replay {
         if (acc == null) {
             // raw output: one untouched frame per 1/fps of recorded time, to be blended (or not) by other software
             renderSubframe((long) (tEnd - frameDur));
-            countAlive((long) (tEnd - frameDur), dry);
         } else {
             blendFrame(dry);
-            countAlive((long) tEnd, dry);
             // restoring the buffer bindings raises a harmless INVALID_OPERATION on setups where the game draws straight
             // into the window; clear it so the readback check below only reports real problems
             org.lwjgl.opengl.GL11.glGetError();
@@ -2149,15 +2140,11 @@ final class Replay {
     private final int[] probeLiveNonzero = new int[Probe.SIZE];
     private final int[] probeShown = new int[Probe.SIZE];
     private int probeFrames;
-    /** Particles alive at the diff's frames, summed: live (the probe) and in the replay. */
-    private long probeParticlesLive, probeParticlesReplay;
 
     /** Counts, per field, the frames whose camera / opponent state differs from the live game, and prints a few examples. */
     private void logProbeMismatch(int k) {
         double[] now = Probe.capture(lastPartial);
         probeFrames++;
-        probeParticlesLive += (long) rec.frameProbe[k * Probe.SIZE + 19];
-        probeParticlesReplay += (long) now[19];
         for (int i = 0; i < Probe.SIZE; i++) {
             double live = rec.frameProbe[k * Probe.SIZE + i];
             double tol = i == 3 || i == 4 ? 0.01 : 0.002;
@@ -2229,67 +2216,6 @@ final class Replay {
         return true;
     }
 
-    /** Adds this output frame's particle count, live (the recording's) and in the replay, to its recording second. */
-    private void countAlive(long t, boolean dry) {
-        if (dry || rlog == null) {
-            return;
-        }
-        int second = (int) ((t - rec.startTime()) / 1_000_000_000L);
-        long[] s = aliveBySecond.get(second);
-        if (s == null) {
-            s = new long[3];
-            aliveBySecond.put(second, s);
-        }
-        s[0] += rec.liveParticlesAt(t);
-        s[1] += Probe.particleCount();
-        s[2]++;
-        countSparks(t);
-    }
-
-    private void countSparks(long t) {
-        int quarter = (int) ((t - rec.startTime()) / 250_000_000L);
-        long[] q = sparksByQuarter.get(quarter);
-        if (q == null) {
-            q = new long[7];
-            sparksByQuarter.put(quarter, q);
-        }
-        q[0]++;
-        try {
-            java.util.List<?>[][] layers = Reflect.get(net.minecraft.client.particle.EffectRenderer.class, mc.effectRenderer,
-                    "fxLayers", "field_78876_b", "f_71918941");
-            for (java.util.List<?>[] layer : layers) {
-                for (java.util.List<?> l : layer) {
-                    for (Object o : l) {
-                        if (!(o instanceof net.minecraft.client.particle.EntityCrit2FX)) {
-                            continue;
-                        }
-                        net.minecraft.client.particle.EntityFX f = (net.minecraft.client.particle.EntityFX) o;
-                        q[1]++;
-                        q[2] += Reflect.<Integer>get(net.minecraft.client.particle.EntityFX.class, f, "particleAge", "field_70546_d", "f_79870834");
-                        q[3] += Reflect.<Integer>get(net.minecraft.client.particle.EntityFX.class, f, "particleMaxAge", "field_70547_e", "f_89727493");
-                        q[4] += (long) (1000 * Reflect.<Float>get(net.minecraft.client.particle.EntityFX.class, f, "particleScale", "field_70544_f", "f_11203543"));
-                        q[6] += (long) (1000 * f.getAlpha());
-                        try {
-                            java.lang.reflect.Field v = net.minecraft.client.particle.EntityFX.class.getDeclaredField("celeritas$visible");
-                            v.setAccessible(true);
-                            if (!v.getBoolean(f)) {
-                                q[5]++;
-                            }
-                        } catch (NoSuchFieldException ignored) {
-                            // no Celeritas
-                        }
-                    }
-                }
-            }
-        } catch (Throwable e) {
-            if (sparkErrors++ < 3) {
-                AurenderMod.LOG.warn("spark count: " + e);
-            }
-        }
-    }
-
-    private int sparkErrors;
-
     /** Particle bookkeeping of a render, written to the render log: what the recording had and what the replay made of it. */
     private void logParticleSummary() {
         if (rlog == null) {
@@ -2322,32 +2248,6 @@ final class Replay {
                 + ", effect renderer=" + mc.effectRenderer.getClass().getSimpleName());
         for (java.util.Map.Entry<String, int[]> e : particleStats.entrySet()) {
             rlog.line("  spawned " + e.getKey() + ": matched=" + e.getValue()[0] + " unmatched=" + e.getValue()[1]);
-        }
-        long live = 0, replay = 0;
-        for (long[] s : aliveBySecond.values()) {
-            live += s[0];
-            replay += s[1];
-        }
-        rlog.important("SPARKS (EntityCrit2FX) per quarter second of the recording, averaged over this render's frames:");
-        for (java.util.Map.Entry<Integer, long[]> e : sparksByQuarter.entrySet()) {
-            long[] q = e.getValue();
-            if (q[1] == 0) {
-                continue;
-            }
-            rlog.line(String.format(java.util.Locale.ROOT, "  %.2f s: alive %.1f, age %.2f, max age %.2f, scale %.3f, alpha %.3f, celeritas-invisible %.1f",
-                    e.getKey() / 4.0, q[1] / (double) q[0], q[2] / (double) q[1], q[3] / (double) q[1], q[4] / 1000.0 / q[1],
-                    q[6] / 1000.0 / q[1], q[5] / (double) q[0]));
-        }
-        if (live == 0) {
-            rlog.important("PARTICLES ALIVE live vs replay: the recording has no live count (made before it was saved)");
-        } else {
-            rlog.important(String.format(java.util.Locale.ROOT, "PARTICLES ALIVE live vs replay, summed over the frames: live %d, replay %d (%.1f %%)",
-                    live, replay, 100.0 * replay / live));
-            for (java.util.Map.Entry<Integer, long[]> e : aliveBySecond.entrySet()) {
-                long[] s = e.getValue();
-                rlog.line(String.format(java.util.Locale.ROOT, "  second %d: live %.0f, replay %.0f alive on average", e.getKey(),
-                        s[0] / (double) s[2], s[1] / (double) s[2]));
-            }
         }
     }
 
@@ -2387,8 +2287,6 @@ final class Replay {
             sb.append(' ').append(Probe.NAMES[i]).append('=').append(probeCounts[i]);
         }
         AurenderMod.LOG.info(sb.toString());
-        AurenderMod.LOG.info("PROBE particles alive, summed over the " + probeFrames + " frames: live " + probeParticlesLive + ", replay "
-                + probeParticlesReplay);
         AurenderMod.LOG.info("PROBE live frames where the value was non-zero: pHurt=" + probeLiveNonzero[12]
                 + " zHurt=" + probeLiveNonzero[10] + " using(blocking)=" + probeLiveNonzero[18] + " of " + probeFrames);
     }

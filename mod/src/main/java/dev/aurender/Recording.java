@@ -272,11 +272,6 @@ final class Recording {
         return frameT[frameCount - 1];
     }
 
-    /** The particles alive live at the last camera sample at or before t (0 in recordings without the count). */
-    int liveParticlesAt(long t) {
-        return frameCount < 2 ? 0 : (int) frameProbe[segment(t) * Probe.SIZE + 19];
-    }
-
     /** Index i such that frameT[i] <= t < frameT[i+1], clamped. */
     private int segment(long t) {
         int lo = 0, hi = frameCount - 2;
