@@ -66,7 +66,7 @@ final class Probe {
         v[18] = p.isUsingItem() ? 1 : 0;
         try {
             java.util.List<?>[][] layers = Reflect.get(
-                    net.minecraft.client.particle.EffectRenderer.class, mc.effectRenderer, "fxLayers", "field_78876_b");
+                    net.minecraft.client.particle.EffectRenderer.class, mc.effectRenderer, "fxLayers", "field_78876_b", "f_71918941");
             int count = 0;
             double bestD = 1e9;
             double scale = 0, age = 0, maxAge = 0, classHash = 0;
@@ -81,11 +81,11 @@ final class Probe {
                             bestD = d;
                             classHash = f.getClass().getName().hashCode();
                             scale = Reflect.<Float>get(net.minecraft.client.particle.EntityFX.class, f,
-                                    "particleScale", "field_70544_f");
+                                    "particleScale", "field_70544_f", "f_11203543");
                             age = Reflect.<Integer>get(net.minecraft.client.particle.EntityFX.class, f,
-                                    "particleAge", "field_70546_d");
+                                    "particleAge", "field_70546_d", "f_79870834");
                             maxAge = Reflect.<Integer>get(net.minecraft.client.particle.EntityFX.class, f,
-                                    "particleMaxAge", "field_70547_e");
+                                    "particleMaxAge", "field_70547_e", "f_89727493");
                         }
                     }
                 }

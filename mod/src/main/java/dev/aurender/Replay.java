@@ -2135,11 +2135,15 @@ final class Replay {
     private final int[] probeLiveNonzero = new int[Probe.SIZE];
     private final int[] probeShown = new int[Probe.SIZE];
     private int probeFrames;
+    /** Particles alive at the diff's frames, summed: live (the probe) and in the replay. */
+    private long probeParticlesLive, probeParticlesReplay;
 
     /** Counts, per field, the frames whose camera / opponent state differs from the live game, and prints a few examples. */
     private void logProbeMismatch(int k) {
         double[] now = Probe.capture(lastPartial);
         probeFrames++;
+        probeParticlesLive += (long) rec.frameProbe[k * Probe.SIZE + 19];
+        probeParticlesReplay += (long) now[19];
         for (int i = 0; i < Probe.SIZE; i++) {
             double live = rec.frameProbe[k * Probe.SIZE + i];
             double tol = i == 3 || i == 4 ? 0.01 : 0.002;
@@ -2282,6 +2286,8 @@ final class Replay {
             sb.append(' ').append(Probe.NAMES[i]).append('=').append(probeCounts[i]);
         }
         AurenderMod.LOG.info(sb.toString());
+        AurenderMod.LOG.info("PROBE particles alive, summed over the " + probeFrames + " frames: live " + probeParticlesLive + ", replay "
+                + probeParticlesReplay);
         AurenderMod.LOG.info("PROBE live frames where the value was non-zero: pHurt=" + probeLiveNonzero[12]
                 + " zHurt=" + probeLiveNonzero[10] + " using(blocking)=" + probeLiveNonzero[18] + " of " + probeFrames);
     }

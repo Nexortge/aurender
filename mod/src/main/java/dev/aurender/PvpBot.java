@@ -22,6 +22,12 @@ import net.minecraft.world.WorldServer;
  */
 final class PvpBot {
     private static final boolean VULNERABLE = Boolean.getBoolean("aurender.pvp.vulnerable");
+    /** Ticks between attack clicks (4 = 5 clicks a second; 1 = 20, a fast clicker who also clicks during the hit cooldown). */
+    /** The player fights the zombie themselves; the bot only sets up the world and the opponent. */
+    static final boolean MANUAL = Boolean.getBoolean("aurender.pvp.manual");
+    /** How long the manual fight is recorded. */
+    static final int MANUAL_SECONDS = Math.max(5, Integer.getInteger("aurender.pvp.seconds", 30));
+    private static final int ATTACK_EVERY = Math.max(1, Integer.getInteger("aurender.pvp.attackEvery", 4));
 
     private final Minecraft mc = Minecraft.getMinecraft();
 
@@ -53,18 +59,28 @@ final class PvpBot {
     /** Gives the player gear and a damage buffer on the server thread. */
     void setup() {
         final IntegratedServer srv = mc.getIntegratedServer();
+        if (mc.thePlayer != null) {
+            mc.thePlayer.inventory.currentItem = 0; // the client tells the server its held slot
+        }
         srv.addScheduledTask(new Runnable() {
             public void run() {
                 if ((player(srv) == null)) {
                     return;
                 }
                 EntityPlayerMP sp = player(srv);
+                // zombies despawn on peaceful (the player's own difficulty setting carries into the test world)
+                if (srv.getDifficulty() == net.minecraft.world.EnumDifficulty.PEACEFUL) {
+                    srv.setDifficultyForAllWorlds(net.minecraft.world.EnumDifficulty.EASY);
+                }
                 // the test world is reused between runs and keeps the game mode it was first created with
                 sp.setGameType(net.minecraft.world.WorldSettings.GameType.SURVIVAL);
                 // Sharpness: own hits make the enchanted-hit sparks, which only the recording has (replays rebuild them)
                 ItemStack sword = new ItemStack(Items.diamond_sword);
                 sword.addEnchantment(net.minecraft.enchantment.Enchantment.sharpness, 5);
+                // the sword alone, in the held slot (a reused world keeps whatever an earlier test left in hand)
+                sp.inventory.clear();
                 sp.inventory.mainInventory[0] = sword;
+                sp.inventory.currentItem = 0;
                 if (!VULNERABLE) {
                     sp.inventory.armorInventory[0] = new ItemStack(Items.diamond_boots);
                     sp.inventory.armorInventory[1] = new ItemStack(Items.diamond_leggings);
@@ -73,6 +89,12 @@ final class PvpBot {
                     sp.addPotionEffect(new PotionEffect(Potion.resistance.id, 20 * 600, 2));
                 }
                 sp.inventoryContainer.detectAndSendChanges();
+                // every test starts with one fresh opponent: zombies an earlier test left in the world go
+                for (Object o : new java.util.ArrayList<Object>(srv.worldServerForDimension(0).loadedEntityList)) {
+                    if (o instanceof EntityZombie) {
+                        ((EntityZombie) o).setDead();
+                    }
+                }
                 // fixed daytime, like the time-changer mods most players use
                 WorldServer w = srv.worldServerForDimension(0);
                 w.getGameRules().setOrCreateGameRule("doDaylightCycle", "false");
@@ -102,6 +124,8 @@ final class PvpBot {
                 z.setCurrentItemOrArmor(3, new ItemStack(Items.iron_chestplate));
                 z.setCurrentItemOrArmor(4, new ItemStack(Items.iron_helmet));
                 z.enablePersistence();
+                // Resistance V for 1000 s: it takes every hit (hurt flash, sparks) but never dies
+                z.addPotionEffect(new PotionEffect(Potion.resistance.id, 20 * 1000, 4));
                 w.spawnEntityInWorld(z);
             }
         });
@@ -129,6 +153,13 @@ final class PvpBot {
             return;
         }
         tick++;
+        if (MANUAL) {
+            if (tick == 20) {
+                spawnOpponent();
+                Recorder.chat("Test: fight the zombie yourself. The test ends by itself after " + MANUAL_SECONDS + " s.");
+            }
+            return;
+        }
         if (VULNERABLE && tick % 10 == 0 && p.getHealth() < 8f) {
             final IntegratedServer srv = mc.getIntegratedServer();
             srv.addScheduledTask(new Runnable() {
@@ -196,7 +227,7 @@ final class PvpBot {
         } else if (!block && gs.keyBindUseItem.isKeyDown()) {
             KeyBinding.setKeyBindState(use, false);
         }
-        if (!block && dist < 3.0 && tick % 4 == 0) {
+        if (!block && dist < 3.0 && tick % ATTACK_EVERY == 0) {
             p.swingItem();
             mc.playerController.attackEntity(p, target);
         }
@@ -205,7 +236,7 @@ final class PvpBot {
     /** Called at the start of every rendered frame: turn smoothly towards the opponent, like a mouse would. */
     void aim() {
         EntityPlayerSP p = mc.thePlayer;
-        if (p == null || mc.theWorld == null) {
+        if (MANUAL || p == null || mc.theWorld == null) {
             return;
         }
         EntityZombie t = nearest();

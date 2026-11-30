@@ -196,7 +196,7 @@ final class SelfTest {
                         mc.thePlayer.jump();
                     }
                 }
-                if (timer >= (script != null ? LiveLookScript.LENGTH : PVP ? 360 : RECORD_TICKS)) {
+                if (timer >= (script != null ? LiveLookScript.LENGTH : PVP ? (PvpBot.MANUAL ? PvpBot.MANUAL_SECONDS * 20 : 360) : RECORD_TICKS)) {
                     bot.stop();
                     if (!NOSTART) {
                         Recorder.stopKey();
