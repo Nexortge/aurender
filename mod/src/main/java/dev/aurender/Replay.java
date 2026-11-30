@@ -90,15 +90,13 @@ final class Replay {
     private FrameSink sink;
 
     private boolean overrodeSettings;
-    private float savedBob;
-    private int savedRenderDistance, savedFramerate;
+    private int savedFramerate;
     /** The player's own F5 view: the replay shows the recorded one, and puts this back when it ends. */
     private int savedView;
     /** The window title before the replay ("luka"), put back when it ends. */
     private String savedTitle;
     /** The render has its own size (not the window's): the game's size is set back to the window's when it ends. */
     private boolean customSize;
-    private int savedGuiScale;
     private boolean savedHideGui, savedVsync;
 
     private int packetIdx;
@@ -138,6 +136,39 @@ final class Replay {
 
     /** The recorded inputs at the frame being drawn (live look 2); null when the recording has none. */
     private volatile InputTrack.State shownInput;
+    /** Live look 3: the screen open, the mouse and the settings at the frame being drawn. */
+    private volatile ScreenTrack.State shownScreen = ScreenTrack.State.NO_SCREEN;
+    private volatile int[] shownMouse;
+    private volatile java.util.Map<String, String> shownSettings;
+    /** The recorded screens, rebuilt and drawn over the game (LiveLook draws them). */
+    final ReplayScreens screens = new ReplayScreens();
+    /** The recorded settings last put into the game ("use recorded settings"), and the player's own from before. */
+    private java.util.Map<String, String> appliedSettings, playerSettings;
+
+    /** The screen the player had open at the frame being drawn (NO_SCREEN before live look 3's "after"). */
+    ScreenTrack.State shownScreen() {
+        return finished || LiveLook.oldBehaviour ? ScreenTrack.State.NO_SCREEN : shownScreen;
+    }
+
+    /** The mouse at the frame being drawn ({x, y}, live window pixels from the bottom left), or null. */
+    int[] shownMouse() {
+        return shownMouse;
+    }
+
+    /** The recorded settings at the frame being drawn (with the live window size and GUI scale). */
+    java.util.Map<String, String> shownSettings() {
+        return shownSettings;
+    }
+
+    /** The recorded settings are in the game ("use recorded settings", or the diff): the options file is not written. */
+    boolean hasRecordedSettings() {
+        return overrodeSettings && playerSettings != null;
+    }
+
+    /** The recorded time of the frame being drawn (ns), -1 before the first. */
+    long shownT() {
+        return shownT;
+    }
 
     InputTrack.State shownInput() {
         return finished || LiveLook.oldBehaviour ? null : shownInput;
@@ -355,8 +386,6 @@ final class Replay {
         DynamicFps.pause();
         GameSettings gs = mc.gameSettings;
         savedView = gs.thirdPersonView;
-        savedRenderDistance = gs.renderDistanceChunks;
-        savedBob = gs.viewBobbing ? 1 : 0;
         savedHideGui = gs.hideGUI;
         savedFramerate = gs.limitFramerate;
         savedVsync = gs.enableVsync;
@@ -372,8 +401,10 @@ final class Replay {
         // FPS counter always come from the recording (LiveLook)
         overrodeSettings = diffMode || AurenderMod.useRecordedSettings;
         if (overrodeSettings) {
-            gs.renderDistanceChunks = rec.renderDistance;
-            gs.viewBobbing = rec.viewBobbing;
+            // the settings as they were when the recording starts; with live look 3 also every change at its moment
+            playerSettings = GameOptions.capture(mc, false);
+            appliedSettings = rec.settings.at(rec.startTime());
+            GameOptions.apply(mc, appliedSettings);
         }
         gs.hideGUI = false; // true would also hide the first-person hand
         if (RenderJob.active()) {
@@ -397,7 +428,11 @@ final class Replay {
     private void connect() {
         packetIdx = 0;
         recordedContainer = null;
-        ownInventoryOpen = false;
+        ownSlots = null;
+        ownSlotsLeft = 0;
+        screens.reset();
+        // every start is a fresh start: nothing of an earlier viewing stays in the chat or in chat mods' memory of it
+        ReplayChat.reset(mc);
         net = new NetworkManager(EnumPacketDirection.CLIENTBOUND);
         channel = new EmbeddedChannel(net);
         net.setConnectionState(EnumConnectionState.PLAY);
@@ -414,6 +449,7 @@ final class Replay {
         // from just before the take (hurt animations, knockback, particles) play out and fade as they did live
         int cut = Math.max(rec.joinTick, firstTick - PREROLL_TICKS);
         ticksRun = cut;
+        ReplayClock.start(Minecraft.getSystemTime(), startRef, Thread.currentThread());
         screen = new ReplayScreen();
         mc.displayGuiScreen(screen);
         // the world as it was: login, chunks, spawns
@@ -426,26 +462,35 @@ final class Replay {
     private void processPackets(long upToT) {
         while (packetIdx < rec.packets.size() && rec.packets.get(packetIdx).t <= upToT) {
             Recording.Pkt p = rec.packets.get(packetIdx++);
-            if (p.id == 0x3F && inventoryMarker(p.data)) {
+            if (p.id == 0x3F && recorderMarker(p.data)) {
                 continue;
             }
             fPackets++;
-            try {
-                Packet packet = EnumConnectionState.PLAY.getPacket(EnumPacketDirection.CLIENTBOUND, p.id);
-                if (packet == null) {
-                    continue;
-                }
-                packet.readPacketData(new PacketBuffer(Unpooled.wrappedBuffer(p.data)));
-                applyPacket(packet);
-            } catch (Throwable t) {
-                AurenderMod.LOG.error("Packet " + p.id + " failed in replay", t);
-            }
+            applyRecorded(p);
         }
         drainOutbound();
     }
 
     int currentTick() {
         return ticksRun;
+    }
+
+    /** Decodes one recorded packet and applies it; chat mods' clocks read when it arrived live meanwhile (ReplayChat). */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void applyRecorded(Recording.Pkt p) {
+        try {
+            Packet packet = EnumConnectionState.PLAY.getPacket(EnumPacketDirection.CLIENTBOUND, p.id);
+            if (packet == null) {
+                return;
+            }
+            packet.readPacketData(new PacketBuffer(Unpooled.wrappedBuffer(p.data)));
+            ReplayChat.packetWallMs = rec.clockMs + (p.t - rec.startTime()) / 1_000_000L;
+            applyPacket(packet);
+        } catch (Throwable t) {
+            AurenderMod.LOG.error("Packet " + p.id + " failed in replay", t);
+        } finally {
+            ReplayChat.packetWallMs = -1;
+        }
     }
 
     /** Throws away what the replayed client tried to send (there is no server), counting world actions (Inputs). */
@@ -519,55 +564,46 @@ final class Replay {
         }
     }
 
-    /** Channels of the empty marker packets the recorder writes when the player opens or closes their own inventory. */
-    static final String INVENTORY_OPEN = "aurender|inv+", INVENTORY_CLOSED = "aurender|inv-";
     /**
-     * Written once at the start of every recording since luka 1.6.2: closing chests and menus is in this recording.
-     * Older recordings (before 1.5.9) never saved the close, so a chest or server menu stayed drawn for the rest of
-     * the replay; recordings with no Aurender marker at all get no chests drawn.
+     * The marker before the set-slot packets of the player's own inventory click (Recorder.ownClick): which slots
+     * (window, slot) they are. The game makes a hotbar item it gets by packet bounce; a click of the player's own never did.
      */
-    static final String SCREENS_TRACKED = "aurender|scr";
-    /** -1 not checked yet, 0 an old recording (no Aurender markers), 1 closes are recorded. */
-    private int screensTracked = -1;
+    static final String OWN_SLOTS = "aurender|own";
+    /** The slots the own-click packets that follow set, {window, slot} each; null when none follow. */
+    private java.util.List<int[]> ownSlots;
+    private int ownSlotsLeft;
 
-    private boolean screensTracked() {
-        if (screensTracked < 0) {
-            screensTracked = 0;
-            for (Recording.Pkt p : rec.packets) {
-                String c = p.id == 0x3F ? markerChannel(p.data) : null;
-                if (c != null && c.startsWith("aurender|")) {
-                    screensTracked = 1;
-                    break;
-                }
-            }
-            if (screensTracked == 0) {
-                AurenderMod.LOG.info("[viewer] recording made before closing chests was saved: chests and menus are not drawn over it");
-            }
-        }
-        return screensTracked == 1;
-    }
-    /** The recorded player has their own inventory open (from the markers). */
-    private boolean ownInventoryOpen;
-    private ReplayInventoryGui ownInventoryGui;
-
-    /** A custom-payload packet: true (and handled) when it is one of the recorder's inventory markers. */
-    private boolean inventoryMarker(byte[] data) {
+    /** A custom-payload packet: true (and handled) when it is one of the recorder's markers. */
+    private boolean recorderMarker(byte[] data) {
         String channel = markerChannel(data);
-        if (channel == null) {
+        if (channel == null || !channel.startsWith("aurender|")) {
             return false;
         }
-        if (SCREENS_TRACKED.equals(channel)) {
-            return true;
+        if (OWN_SLOTS.equals(channel)) {
+            ownSlots = new java.util.ArrayList<int[]>();
+            int at = payloadStart(data);
+            for (int i = at; i + 6 <= data.length; i += 6) {
+                int window = ((data[i] & 0xFF) << 24) | ((data[i + 1] & 0xFF) << 16) | ((data[i + 2] & 0xFF) << 8) | (data[i + 3] & 0xFF);
+                int slot = (short) (((data[i + 4] & 0xFF) << 8) | (data[i + 5] & 0xFF));
+                ownSlots.add(new int[]{window, slot});
+            }
+            ownSlotsLeft = ownSlots.size();
         }
-        if (INVENTORY_OPEN.equals(channel)) {
-            ownInventoryOpen = true;
-            return true;
+        return true; // older markers (the inventory ones) mean nothing any more
+    }
+
+    /** Where a custom-payload packet's data starts: after the channel name (VarInt length + UTF-8). */
+    private static int payloadStart(byte[] data) {
+        int len = 0, shift = 0, i = 0;
+        while (i < data.length && i < 5) {
+            int b = data[i++] & 0xFF;
+            len |= (b & 0x7F) << shift;
+            shift += 7;
+            if ((b & 0x80) == 0) {
+                break;
+            }
         }
-        if (INVENTORY_CLOSED.equals(channel)) {
-            ownInventoryOpen = false;
-            return true;
-        }
-        return false;
+        return i + len;
     }
 
     /** The channel of a custom-payload packet's data, or null when it cannot be read. */
@@ -596,7 +632,7 @@ final class Replay {
     private GuiContainer recordedContainer;
 
     /** The recorded container if the recorded player still has it open, else null. */
-    private GuiContainer openRecordedContainer() {
+    GuiContainer openRecordedContainer() {
         GuiContainer g = recordedContainer;
         return g != null && mc.thePlayer != null && mc.thePlayer.openContainer == g.inventorySlots ? g : null;
     }
@@ -606,10 +642,32 @@ final class Replay {
      * Applies one recorded packet. Some packets open or close a screen in the live game (open window, close window,
      * sign editor). In the replay that took the screen away from the viewer, so playback stopped until the player
      * closed it by hand. Here whatever screen was open before stays open; a container the packet opened is kept
-     * aside and drawn over the picture instead (drawRecordedContainer).
+     * aside and drawn over the picture instead (ReplayScreens, while the screen track says it is open).
      */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void applyPacket(Packet packet) {
+        if (ownSlotsLeft > 0 && packet instanceof net.minecraft.network.play.server.S2FPacketSetSlot) {
+            applyKeepingScreen(packet);
+            if (--ownSlotsLeft == 0) {
+                // the player moved these items themselves: no pick-up bounce on the hotbar
+                for (int[] ws : ownSlots) {
+                    if (ws[0] == 0 && ws[1] >= 36 && ws[1] < 45 && mc.thePlayer != null) {
+                        net.minecraft.item.ItemStack st = mc.thePlayer.inventoryContainer.getSlot(ws[1]).getStack();
+                        if (st != null) {
+                            st.animationsToGo = 0;
+                        }
+                    }
+                }
+                ownSlots = null;
+            }
+            return;
+        }
+        applyKeepingScreen(packet);
+    }
+
+    /** Applies a packet; whatever screen the viewer has stays (see applyPacket). */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private void applyKeepingScreen(Packet packet) {
         GuiScreen before = mc.currentScreen;
         // While a recorded container is open, the packet sees it as the open screen, as the live game had it: mods decide
         // by the open screen what a packet may do (betterscreens' "prevent closing screens" ignores the server's close
@@ -688,77 +746,18 @@ final class Replay {
         }
     }
 
-    /** Draws the container the recorded player has open, if any, on top of the HUD (from the HUD hook, so also into renders). */
-    /** A container or inventory window was drawn over this frame (the crosshair stays under it). */
-    boolean containerShown;
-
-    void drawRecordedContainer(float partialTick) {
-        containerShown = false;
-        GuiContainer g = recordedContainer;
-        if (g != null && (mc.thePlayer == null || mc.thePlayer.openContainer != g.inventorySlots)) {
-            // closed by the recording (close-window packet), or the world was rebuilt (seek, restart)
-            recordedContainer = g = null;
-        }
-        if (g != null && !screensTracked()) {
-            // an old recording: its close was never saved, so the chest or menu would stay drawn for good
-            g = null;
-        }
-        int mouseX = -10000, mouseY = -10000;
-        if (g == null && ownInventoryOpen && mc.thePlayer != null) {
-            if (ownInventoryGui == null || ownInventoryGui.player != mc.thePlayer) {
-                ownInventoryGui = new ReplayInventoryGui(mc.thePlayer);
-            }
-            g = ownInventoryGui;
-        }
-        if (g == null || !AurenderMod.showContainers) {
-            return;
-        }
-        try {
-            ScaledResolution sr = new ScaledResolution(mc);
-            if (g.width != sr.getScaledWidth() || g.height != sr.getScaledHeight()) {
-                g.setWorldAndResolution(mc, sr.getScaledWidth(), sr.getScaledHeight());
-            }
-            if (g == ownInventoryGui) {
-                // the player model looks straight ahead (it follows the mouse)
-                mouseX = ownInventoryGui.modelX();
-                mouseY = ownInventoryGui.modelEyeY();
-            }
-            GlStateManager.pushMatrix();
-            GlStateManager.color(1f, 1f, 1f, 1f);
-            // the mouse is off the slots: no hover highlight, no tooltip; the item held on the cursor is not drawn
-            g.drawScreen(mouseX, mouseY, partialTick);
-            containerShown = true;
-            GlStateManager.popMatrix();
-            RenderHelper.disableStandardItemLighting();
-            GlStateManager.disableLighting();
-            GlStateManager.disableDepth();
-            GlStateManager.enableAlpha();
-            GlStateManager.color(1f, 1f, 1f, 1f);
-        } catch (Throwable t) {
-            AurenderMod.LOG.error("Drawing the recorded container failed; not drawing it again", t);
-            recordedContainer = null;
-            ownInventoryOpen = false;
-        }
-    }
+    /** A recorded screen that covers the middle of the picture was drawn over this frame (the crosshair stays under it). */
+    boolean coversCrosshair;
 
     /** Applies recorded packets that arrived while the live game had completed at most this many ticks. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     private void processPacketsByTick(int maxTick) {
         while (packetIdx < rec.packets.size() && rec.packets.get(packetIdx).tick <= maxTick) {
             Recording.Pkt p = rec.packets.get(packetIdx++);
-            if (p.id == 0x3F && inventoryMarker(p.data)) {
+            if (p.id == 0x3F && recorderMarker(p.data)) {
                 continue;
             }
-            try {
-                Packet packet = EnumConnectionState.PLAY.getPacket(EnumPacketDirection.CLIENTBOUND, p.id);
-                if (packet == null) {
-                    continue;
-                }
-                packet.readPacketData(new PacketBuffer(Unpooled.wrappedBuffer(p.data)));
-                applyPacket(packet);
-            } catch (Throwable t) {
-                AurenderMod.LOG.error("Packet " + p.id + " failed in replay", t);
-            }
+            applyRecorded(p);
         }
         drainOutbound();
     }
@@ -798,6 +797,10 @@ final class Replay {
         }
         long tk0 = System.nanoTime();
         Inputs.beginTick(inputs);
+        if (!LiveLook.oldBehaviour) {
+            // the game's clock reads when this tick ran live (vanilla's UI timers, see ReplayClock)
+            ReplayClock.enter(start >= 0 ? start : shownT);
+        }
         try {
             mc.runTick();
         } catch (Throwable t) {
@@ -808,6 +811,7 @@ final class Replay {
                 rlog.important("TICK FAILED at tick " + ticksRun + ": " + sw.toString().replace("\r", "").replace("\n", " | "));
             }
         } finally {
+            ReplayClock.exit();
             Inputs.endTick();
             if (viewer != null) {
                 if (mc.currentScreen != null && mc.currentScreen != viewer) {
@@ -819,6 +823,7 @@ final class Replay {
         nsTicks += System.nanoTime() - tk0;
         fTicks++;
         ticksRun++;
+        screens.tick();
         applyPlayerState();
         // particles the replay did not make (the player's own hits) are rebuilt at the end of the tick they were made in,
         // as the live game showed them; waiting longer (it was 2 ticks) made them pop in half-way through their motion.
@@ -1430,15 +1435,12 @@ final class Replay {
         // other mods leave a render alone while this is set (luka's "Limit FPS when unfocused" would throttle it to 30 fps)
         System.setProperty("luka.rendering", "true");
         if (customSize) {
-            // the HUD keeps its share of the picture: the GUI scale grows with the render size (GUI scale 2 in a 1080p window
-            // becomes 4 in a 4K render), and goes back when the render ends
-            savedGuiScale = mc.gameSettings.guiScale;
-            int windowScale = new net.minecraft.client.gui.ScaledResolution(mc).getScaleFactor();
-            mc.gameSettings.guiScale = Math.max(1, Math.round(windowScale * (float) h / Math.max(1, mc.displayHeight)));
             pinSize();
-            {
-                AurenderMod.LOG.info("[render] render size " + w + "x" + h + " (window " + Display.getWidth() + "x" + Display.getHeight() + "), GUI scale " + windowScale + " -> " + mc.gameSettings.guiScale);
-            }
+            // the HUD keeps its share of the picture: the GUI scale is the live one grown with the picture (LiveLook)
+            java.util.Map<String, String> live = rec.settings.at(rangeStartT);
+            AurenderMod.LOG.info("[render] render size " + w + "x" + h + " (window " + Display.getWidth() + "x" + Display.getHeight() + "), GUI scale "
+                    + SettingsTrack.number(live, GameOptions.SCALE, 0) + " live at " + SettingsTrack.number(live, GameOptions.HEIGHT, 0) + " high -> "
+                    + ScreenTrack.guiScale(SettingsTrack.number(live, GameOptions.SCALE, 2), SettingsTrack.number(live, GameOptions.HEIGHT, h), h));
         }
         try {
             String base = outFile.getName().replaceAll("\\.mp4$", "");
@@ -1856,6 +1858,20 @@ final class Replay {
         }
         shownLook = rec.look.isEmpty() ? null : rec.look.at(t);
         shownInput = rec.inputs.isEmpty() ? null : rec.inputs.at(t);
+        shownScreen = rec.screens.at(t);
+        shownMouse = rec.screens.mouseAt(t);
+        shownSettings = rec.settings.at(t);
+        if (overrodeSettings && !LiveLook.oldBehaviour && shownSettings != appliedSettings) {
+            // "use recorded settings": a setting changed mid-game changes here at its moment
+            appliedSettings = shownSettings;
+            GameOptions.apply(mc, shownSettings);
+        }
+        if (ReplayClock.newlyTripped()) {
+            AurenderMod.LOG.warn("[viewer] a frame waited over 2 s on the game's clock; it runs on real time for the rest of this replay");
+            if (rlog != null) {
+                rlog.important("frame " + frameIndex + ": the game's clock is on real time from here (a frame waited on it for over 2 s)");
+            }
+        }
         Timer timer = ((MinecraftAccessor) mc).aurender$getTimer();
         timer.renderPartialTicks = partial;
         mc.ingameGUI.prevVignetteBrightness = rec.vignetteAt(t);
@@ -2301,9 +2317,10 @@ final class Replay {
         ((MinecraftAccessor) mc).aurender$setTimer(savedTimer);
         GameSettings gs = mc.gameSettings;
         gs.thirdPersonView = savedView;
-        if (overrodeSettings) {
-            gs.renderDistanceChunks = savedRenderDistance;
-            gs.viewBobbing = savedBob != 0;
+        ReplayClock.stop();
+        if (overrodeSettings && playerSettings != null) {
+            GameOptions.apply(mc, playerSettings);
+            playerSettings = null;
         }
         muteGlErrorChat(false);
         speedUpChunkBuilding(false);
@@ -2325,7 +2342,6 @@ final class Replay {
         System.clearProperty("luka.rendering");
         if (customSize) {
             customSize = false;
-            mc.gameSettings.guiScale = savedGuiScale;
             try {
                 ((MinecraftAccessor) mc).aurender$resize(Math.max(1, Display.getWidth()), Math.max(1, Display.getHeight()));
             } catch (Throwable t) {

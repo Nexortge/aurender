@@ -28,8 +28,10 @@ final class Recording {
     final LookTrack look = new LookTrack();
     /** What was held and what the crosshair was on, as it changed live and after every tick. */
     final InputTrack inputs = new InputTrack();
-    int renderDistance;
-    boolean viewBobbing;
+    /** The open screen and the mouse over it (live look 3). */
+    final ScreenTrack screens = new ScreenTrack();
+    /** The game's settings, window size and GUI scale, as the file starts and as they changed. */
+    final SettingsTrack settings = new SettingsTrack();
     /** Client ticks completed when the world first existed; replay world ticks start counting here. */
     int joinTick;
     long seed;
@@ -91,8 +93,7 @@ final class Recording {
             r.playerName = in.readUTF();
             String uuid = in.readUTF();
             r.playerId = uuid.isEmpty() ? null : UUID.fromString(uuid);
-            r.renderDistance = in.readInt();
-            r.viewBobbing = in.readBoolean();
+            r.settings.start(SettingsTrack.read(in));
             r.seed = in.readLong();
             r.clockMs = in.readLong();
             r.readRecords(in);
@@ -102,6 +103,8 @@ final class Recording {
         r.computeApplied();
         r.look.finish();
         r.inputs.finish();
+        r.screens.finish();
+        r.settings.finish();
         if (r.frameCount < 2) {
             throw new IOException("Recording has no rendered frames");
         }
@@ -192,6 +195,17 @@ final class Recording {
                     case Recorder.REC_INPUT:
                         inputs.add(InputTrack.Sample.read(d));
                         break;
+                    case Recorder.REC_SCREEN:
+                        screens.add(ScreenTrack.Sample.read(d));
+                        break;
+                    case Recorder.REC_MOUSE:
+                        screens.addMouse(d.readLong(), d.readInt(), d.readInt());
+                        break;
+                    case Recorder.REC_SETTINGS: {
+                        long t = d.readLong();
+                        settings.add(t, SettingsTrack.read(d));
+                        break;
+                    }
                     case Recorder.REC_JOIN:
                         joinTick = d.readInt();
                         break;

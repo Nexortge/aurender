@@ -4,7 +4,6 @@ import io.netty.buffer.ByteBuf;
 import io.netty.buffer.Unpooled;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.entity.EntityPlayerSP;
-import net.minecraft.client.settings.GameSettings;
 import net.minecraft.network.EnumConnectionState;
 import net.minecraft.network.EnumPacketDirection;
 import net.minecraft.network.NetworkManager;
@@ -46,13 +45,14 @@ import java.util.zip.GZIPOutputStream;
 final class Recorder {
     static final int MAGIC = 0x41555231; // "AUR1"
     /**
-     * 19: the inputs (keys, mouse buttons, crosshair target, focus) as they change and after every tick (REC_INPUT), and
-     * the movement input and left-click wait in the player state. Older files do not load.
+     * 20: the open screen and what is in it (REC_SCREEN), the mouse while a screen is open (REC_MOUSE), and the game's
+     * settings, window size and GUI scale: in the header as the file starts, then every change (REC_SETTINGS). The
+     * client's own inventory clicks are in the packets. Older files do not load.
      */
-    static final int VERSION = 19;
+    static final int VERSION = 20;
     static final int REC_PACKET = 1, REC_TICK = 2, REC_FRAME = 3, REC_JOIN = 4, REC_TICKSTART = 5, REC_PARTICLE = 6, REC_EMITTER = 7,
-            REC_LOOK = 8, REC_INPUT = 9;
-    /** Only in the take store, never in a file: the header values (player, render distance, view bobbing). */
+            REC_LOOK = 8, REC_INPUT = 9, REC_SCREEN = 10, REC_MOUSE = 11, REC_SETTINGS = 12;
+    /** Only in the take store, never in a file: the header values (player, settings). */
     private static final int REC_HEADER = 100;
     private static final long SEGMENT_NS = 5_000_000_000L;
 
@@ -100,8 +100,7 @@ final class Recorder {
 
     // header values last put in the store
     private String headerName, headerId;
-    private int headerRenderDistance;
-    private boolean headerBobbing;
+    private java.util.TreeMap<String, String> headerSettings = new java.util.TreeMap<String, String>();
 
     private interface Body {
         void write(DataOutputStream d) throws IOException;
@@ -432,7 +431,7 @@ final class Recorder {
         store.keepFrom(now());
         streaming = true;
         startSound();
-        header(true);
+        header(true, GameOptions.capture(Minecraft.getMinecraft(), false));
         snapshot();
     }
 
@@ -463,30 +462,150 @@ final class Recorder {
         s.stop(now());
     }
 
-    /** The per-take header values go to the store whenever they change (and when the stream starts). */
-    private void header(boolean force) {
+    /**
+     * The per-take header values go to the store whenever they change (and when the stream starts): the player and
+     * the settings as of now, so a file that starts later knows them from its start.
+     */
+    private void header(boolean force, final java.util.TreeMap<String, String> settings) {
         Minecraft mc = Minecraft.getMinecraft();
-        GameSettings gs = mc.gameSettings;
         final String name = mc.getSession().getProfile().getName();
         final String id = mc.getSession().getProfile().getId() == null ? "" : mc.getSession().getProfile().getId().toString();
-        final int renderDistance = gs.renderDistanceChunks;
-        final boolean bobbing = gs.viewBobbing;
-        if (!force && name.equals(headerName) && id.equals(headerId)
-                && renderDistance == headerRenderDistance && bobbing == headerBobbing) {
+        if (!force && name.equals(headerName) && id.equals(headerId) && settings.equals(headerSettings)) {
             return;
         }
         headerName = name;
         headerId = id;
-        headerRenderDistance = renderDistance;
-        headerBobbing = bobbing;
+        headerSettings = settings;
         store.appendSticky(now(), record(REC_HEADER, new Body() {
             public void write(DataOutputStream d) throws IOException {
                 d.writeUTF(name);
                 d.writeUTF(id);
-                d.writeInt(renderDistance);
-                d.writeBoolean(bobbing);
+                SettingsTrack.write(d, settings);
             }
         }));
+    }
+
+    // ---- live look 3: screens, the mouse, settings ----
+
+    /** Which screen samples and mouse positions go into the file (ScreenTrack). */
+    private final ScreenTrack.Changes screenChanges = new ScreenTrack.Changes();
+    private final SettingsTrack.Changes settingsChanges = new SettingsTrack.Changes();
+    private ScreenTrack.State lastScreen = ScreenTrack.State.NO_SCREEN;
+    /** When the settings were last read on a frame (while a screen is open, at most every 2 ms). */
+    private long settingsScanT = Long.MIN_VALUE / 2;
+
+    /** A screen sample into the take. */
+    private void emitScreen(final ScreenTrack.Sample s) {
+        // a frame's change may go when the disk is far behind (the tick's own sample puts it right); a tick's never does
+        emit(REC_SCREEN, !s.tickEnd, new Body() {
+            public void write(DataOutputStream d) throws IOException {
+                s.write(d);
+            }
+        });
+    }
+
+    /** The mouse at time t (window pixels from the bottom left) into the take; it may go when the disk is far behind. */
+    private void emitMouse(final long t, final int x, final int y) {
+        emit(REC_MOUSE, true, new Body() {
+            public void write(DataOutputStream d) throws IOException {
+                d.writeLong(t);
+                d.writeInt(x);
+                d.writeInt(y);
+            }
+        });
+    }
+
+    /** The settings now; their changes since the last read go into the take. */
+    private java.util.TreeMap<String, String> settingsNow(Minecraft mc, long t) {
+        final java.util.TreeMap<String, String> now = GameOptions.capture(mc, lastScreen.kind != ScreenTrack.NONE);
+        final java.util.TreeMap<String, String> changed = settingsChanges.next(now);
+        if (changed != null) {
+            final long at = t;
+            emit(REC_SETTINGS, new Body() {
+                public void write(DataOutputStream d) throws IOException {
+                    d.writeLong(at);
+                    SettingsTrack.write(d, changed);
+                }
+            });
+        }
+        return now;
+    }
+
+    /** The screen and the mouse of this live frame, and the settings while a screen is open (a slider being dragged). */
+    private void screenFrame(Minecraft mc, long t) {
+        ScreenTrack.State s = ScreenCapture.now(mc);
+        boolean opened = s.kind != ScreenTrack.NONE && lastScreen.kind == ScreenTrack.NONE;
+        lastScreen = s;
+        ScreenTrack.Sample sample = screenChanges.frame(t, tick, s);
+        if (sample != null) {
+            emitScreen(sample);
+        }
+        int[] m = LiveLook.liveMouse();
+        if (screenChanges.mouse(s, m[0], m[1], opened)) {
+            emitMouse(t, m[0], m[1]);
+        }
+        if (s.kind != ScreenTrack.NONE && t - settingsScanT >= 2_000_000L) {
+            settingsScanT = t;
+            settingsNow(mc, t);
+        }
+    }
+
+    /** After a tick, or when the stream starts: the screen and the mouse whatever changed, and the settings. */
+    private void screenKeyframe(Minecraft mc, long t, int n, boolean tickEnd) {
+        ScreenTrack.State s = ScreenCapture.now(mc);
+        lastScreen = s;
+        emitScreen(screenChanges.always(t, n, tickEnd, s));
+        int[] m = LiveLook.liveMouse();
+        if (screenChanges.mouse(s, m[0], m[1], true)) {
+            emitMouse(t, m[0], m[1]);
+        }
+        header(false, settingsNow(mc, t));
+    }
+
+    /** The item on the cursor as last written into the packets. */
+    private net.minecraft.item.ItemStack lastCursor;
+
+    /**
+     * The client's own inventory clicks: it moves the items itself and the server never sends the result back to the
+     * player who clicked, so a recording had the items standing still (or jumping later). Each slot the click changed
+     * goes into the packets now as a set-slot packet, after a marker that names them (the replay keeps the hotbar's
+     * pick-up bounce out of them, which live never showed for a click). {@code before}: the slots before the click.
+     */
+    void ownClick(int window, net.minecraft.inventory.Container c, net.minecraft.item.ItemStack[] before, net.minecraft.item.ItemStack cursor) {
+        try {
+            List<net.minecraft.network.play.server.S2FPacketSetSlot> slots = new ArrayList<net.minecraft.network.play.server.S2FPacketSetSlot>();
+            ByteBuf marker = Unpooled.buffer();
+            int n = Math.min(before.length, c.inventorySlots.size());
+            for (int i = 0; i < n; i++) {
+                net.minecraft.item.ItemStack now = c.getSlot(i).getStack();
+                if (!net.minecraft.item.ItemStack.areItemStacksEqual(now, before[i])) {
+                    slots.add(new net.minecraft.network.play.server.S2FPacketSetSlot(window, i, net.minecraft.item.ItemStack.copyItemStack(now)));
+                    marker.writeInt(window);
+                    marker.writeShort(i);
+                }
+            }
+            if (!slots.isEmpty()) {
+                // the marker and its slots stay together: no server packet from the netty thread in between
+                synchronized (packetLock) {
+                    packet(new net.minecraft.network.play.server.S3FPacketCustomPayload(Replay.OWN_SLOTS, new PacketBuffer(marker)));
+                    for (net.minecraft.network.play.server.S2FPacketSetSlot p : slots) {
+                        packet(p);
+                    }
+                }
+            }
+            syncCursor(cursor);
+        } catch (Throwable t) {
+            AurenderMod.LOG.error("Recording an inventory click failed", t);
+        }
+    }
+
+    /** The item on the cursor, when it changed since last written (a click, closing the inventory drops it). */
+    private void syncCursor(net.minecraft.item.ItemStack now) throws IOException {
+        if (net.minecraft.item.ItemStack.areItemStacksEqual(now, lastCursor)) {
+            return;
+        }
+        lastCursor = net.minecraft.item.ItemStack.copyItemStack(now);
+        packet(new net.minecraft.network.play.server.S2FPacketSetSlot(-1, -1, net.minecraft.item.ItemStack.copyItemStack(now)));
     }
 
     /** The player's state as of the last tick, as a tick record now: a window can begin here. */
@@ -505,6 +624,7 @@ final class Recorder {
             // taken now, between ticks: not tick n's own sample (that one was written at its end, or not at all)
             keyboardScanT = now();
             emitInput(inputChanges.always(keyboardScanT, n, inputSampler.sample(Minecraft.getMinecraft(), true)));
+            screenKeyframe(Minecraft.getMinecraft(), keyboardScanT, n, false);
         }
     }
 
@@ -672,13 +792,11 @@ final class Recorder {
                 DataInputStream h = new DataInputStream(new ByteArrayInputStream(header[0], 1, header[0].length - 1));
                 o.writeUTF(h.readUTF());
                 o.writeUTF(h.readUTF());
-                o.writeInt(h.readInt());
-                o.writeBoolean(h.readBoolean());
+                SettingsTrack.write(o, SettingsTrack.read(h));
             } else {
                 o.writeUTF(headerName == null ? "" : headerName);
                 o.writeUTF(headerId == null ? "" : headerId);
-                o.writeInt(headerRenderDistance);
-                o.writeBoolean(headerBobbing);
+                SettingsTrack.write(o, headerSettings);
             }
             o.writeLong(seed);
             o.writeLong(wall0 + firstFrameT[0] / 1_000_000L);
@@ -687,12 +805,28 @@ final class Recorder {
             index[0] = 0;
             w.read(new TakeStore.Visitor() {
                 public boolean record(long t, byte[] rec) throws IOException {
-                    if (index[0]++ >= from && rec[0] != REC_HEADER) {
-                        o.writeInt(rec.length);
-                        o.write(rec);
-                        if (rec[0] == REC_FRAME) {
-                            lastFrameT[0] = readLong(rec, 1);
-                        }
+                    if (index[0]++ < from) {
+                        return true;
+                    }
+                    if (rec[0] == REC_HEADER) {
+                        // the settings changed inside the file: all of them as one settings change at that moment
+                        // (the changes written before the file starts are not in it)
+                        DataInputStream h = new DataInputStream(new ByteArrayInputStream(rec, 1, rec.length - 1));
+                        h.readUTF();
+                        h.readUTF();
+                        final java.util.TreeMap<String, String> all = SettingsTrack.read(h);
+                        final long at = t;
+                        rec = Recorder.record(REC_SETTINGS, new Body() {
+                            public void write(DataOutputStream d) throws IOException {
+                                d.writeLong(at);
+                                SettingsTrack.write(d, all);
+                            }
+                        });
+                    }
+                    o.writeInt(rec.length);
+                    o.write(rec);
+                    if (rec[0] == REC_FRAME) {
+                        lastFrameT[0] = readLong(rec, 1);
                     }
                     return true;
                 }
@@ -890,6 +1024,16 @@ final class Recorder {
     /** Called on the netty thread, before the packet is processed, so the packet is still unmodified. */
     @SuppressWarnings({"unchecked", "rawtypes"})
     void packet(Packet p) throws IOException {
+        // one at a time: the netty thread's packets and the client's own (ownClick holds it for a whole group)
+        synchronized (packetLock) {
+            packetLocked(p);
+        }
+    }
+
+    /** Guards the order of packets in the spool (the replay reads an own click's marker and its slots as one group). */
+    private final Object packetLock = new Object();
+
+    private void packetLocked(Packet p) throws IOException {
         final Integer id = EnumConnectionState.PLAY.getPacketId(EnumPacketDirection.CLIENTBOUND, p);
         if (id == null) {
             return;
@@ -1025,35 +1169,20 @@ final class Recorder {
 
     /** Window id of the container (chest, furnace, ...) open in the live game; 0 = none. */
     private int liveWindow;
-    /** The player's own inventory screen is open in the live game. */
-    private boolean liveInventory;
-    /** The SCREENS_TRACKED marker is in the packets. */
-    private boolean screensMarked;
 
     /**
-     * Closing a chest and opening or closing your own inventory happen in the client only: the server sends no packet
-     * for them, so a replay could not tell. They are written into the recorded packets: a close-window packet for the
-     * container, and an empty custom-payload packet on an Aurender channel (Replay.INVENTORY_OPEN / _CLOSED) for the
-     * inventory, which the game ignores, so older versions play these recordings as before.
+     * Closing a chest happens in the client only: the server sends no packet for it, so the replayed client would
+     * keep the chest open. A close-window packet goes into the recorded packets. (Which screen is open, the player's
+     * own inventory too, is in the screen track.) The item on the cursor is kept in step too (closing drops it).
      */
     private void trackScreens(Minecraft mc, net.minecraft.entity.player.EntityPlayer p) {
         try {
-            if (!screensMarked) {
-                screensMarked = true;
-                packet(new net.minecraft.network.play.server.S3FPacketCustomPayload(Replay.SCREENS_TRACKED, new PacketBuffer(Unpooled.buffer(0))));
-            }
             int window = p.openContainer != null && p.openContainer != p.inventoryContainer ? p.openContainer.windowId : 0;
             if (liveWindow != 0 && window != liveWindow) {
                 packet(new net.minecraft.network.play.server.S2EPacketCloseWindow(liveWindow));
             }
             liveWindow = window;
-            boolean inventory = mc.currentScreen instanceof net.minecraft.client.gui.inventory.GuiInventory
-                    || mc.currentScreen instanceof net.minecraft.client.gui.inventory.GuiContainerCreative;
-            if (inventory != liveInventory) {
-                liveInventory = inventory;
-                String channel = inventory ? Replay.INVENTORY_OPEN : Replay.INVENTORY_CLOSED;
-                packet(new net.minecraft.network.play.server.S3FPacketCustomPayload(channel, new PacketBuffer(Unpooled.buffer(0))));
-            }
+            syncCursor(p.inventory.getItemStack());
         } catch (Throwable t) {
             AurenderMod.LOG.error("Recording a screen change failed", t);
         }
@@ -1130,7 +1259,6 @@ final class Recorder {
             sound.keepFrom(now()); // still running for a moment after the stream (see SOUND_GRACE_NS): nothing to keep
             return;
         }
-        header(false);
         // whole segments older than anything still wanted go: the replay buffer's length, the recording's stretch
         long nowT = now();
         long keep = Long.MAX_VALUE;
@@ -1156,6 +1284,7 @@ final class Recorder {
         lookKeyframe();
         keyboardScanT = now();
         emitInput(inputChanges.tickEnd(keyboardScanT, n, inputSampler.sample(mc, true)));
+        screenKeyframe(mc, keyboardScanT, n, true);
     }
 
     /** End of a rendered frame: the camera angles are applied by the mouse during the frame, so read them now. */
@@ -1211,6 +1340,7 @@ final class Recorder {
         if (in != null) {
             emitInput(in);
         }
+        screenFrame(Minecraft.getMinecraft(), t);
         if (take != null) {
             take.frames++;
             LiveCapture.endFrame(take.file, t, LiveLook.truthNow());

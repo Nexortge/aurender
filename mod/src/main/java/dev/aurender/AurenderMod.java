@@ -58,16 +58,17 @@ public final class AurenderMod implements ClientModInitializer {
     static String savedSound = "pling";
     static int soundVolume = 50;
     static boolean showIndicator = true;
-    /** Chests and other containers the recorded player opened are drawn over the replay picture (and so in renders). */
-    static boolean showContainers = true;
     /** The hide switches (settings page, Hide tab): parts of the screen left out of the viewer and of videos. */
-    static boolean hideHud, hideHand, hideCrosshair, hideChat, hideScoreboard, hideNametags, hideTabList;
+    static boolean hideHud, hideHand, hideCrosshair, hideChat, hideScoreboard, hideNametags, hideTabList, hideMenus, hideCursor;
     /** Setting name to hide switch, in page order. */
-    static final String[] HIDE_SETTINGS = {"hideHud", "hideHand", "hideCrosshair", "hideChat", "hideScoreboard", "hideNametags", "hideTabList"};
+    static final String[] HIDE_SETTINGS = {"hideHud", "hideHand", "hideCrosshair", "hideChat", "hideScoreboard", "hideNametags", "hideTabList",
+            "hideMenus", "hideCursor"};
     static boolean captureLive = Boolean.getBoolean("aurender.diff");
     /** captureLive: a live frame is saved for the diff test this often (ms). */
     static int liveEveryMs = 100;
     static String ffmpegPath = "ffmpeg";
+    /** The cursor drawn over replayed screens: empty = the desktop's, else a .png or Xcursor file (CursorImage). */
+    static String cursorFile = "";
     static String encoderArgs = Encoders.CPU_BLENDED;
     static String encoderMode = "auto";
     /** Linux VAAPI render node for AMD/Intel GPU encoding; empty = the first /dev/dri/renderD* there is. */
@@ -270,13 +271,6 @@ public final class AurenderMod implements ClientModInitializer {
         RecIndicator.render();
     }
 
-    /** From the HUD hook: the container the recorded player has open, drawn over the replay picture. */
-    public static void drawRecordedContainer(float partialTick) {
-        Replay r = Replay.active;
-        if (r != null) {
-            r.drawRecordedContainer(partialTick);
-        }
-    }
 
     private static long lastCrosshairProbe;
 
@@ -293,6 +287,47 @@ public final class AurenderMod implements ClientModInitializer {
                     + " spectator=" + (mc.playerController != null && mc.playerController.isSpectator()));
         } catch (Throwable ignored) {
         }
+    }
+
+    // ---- live look 3: the client's own inventory clicks ----
+
+    private static net.minecraft.item.ItemStack[] clickBefore;
+
+    /** PlayerControllerMP#windowClick starts (never in a replay: the sandbox cancels it first): the slots as they are. */
+    public static void windowClickStart(net.minecraft.entity.player.EntityPlayer player) {
+        clickBefore = null;
+        try {
+            if (Recorder.active == null || Replay.active != null || player == null || player.openContainer == null) {
+                return;
+            }
+            java.util.List<net.minecraft.inventory.Slot> slots = player.openContainer.inventorySlots;
+            clickBefore = new net.minecraft.item.ItemStack[slots.size()];
+            for (int i = 0; i < clickBefore.length; i++) {
+                clickBefore[i] = net.minecraft.item.ItemStack.copyItemStack(slots.get(i).getStack());
+            }
+        } catch (Throwable t) {
+            problem("windowClickStart", t);
+        }
+    }
+
+    /** The click is done in the client: what it changed goes into the recording (Recorder.ownClick). */
+    public static void windowClickEnd(int windowId, net.minecraft.entity.player.EntityPlayer player) {
+        net.minecraft.item.ItemStack[] before = clickBefore;
+        clickBefore = null;
+        Recorder r = Recorder.active;
+        if (before == null || r == null || player == null) {
+            return;
+        }
+        try {
+            r.ownClick(windowId, player.openContainer, before, player.inventory.getItemStack());
+        } catch (Throwable t) {
+            problem("windowClickEnd", t);
+        }
+    }
+
+    /** The options file is not written now: a replay has the recorded settings in, or the self-test plays its script. */
+    public static boolean keepOptionsFile() {
+        return GameOptions.applying || LiveLookScript.running || (Replay.active != null && Replay.active.hasRecordedSettings());
     }
 
     public static boolean shouldCancelCrosshair() {
@@ -330,6 +365,10 @@ public final class AurenderMod implements ClientModInitializer {
                 break;
             case "tablist":
                 return hideTabList;
+            case "menus":
+                return hideMenus;
+            case "cursor":
+                return hideCursor;
             default:
                 return false;
         }
@@ -439,13 +478,20 @@ public final class AurenderMod implements ClientModInitializer {
         crosshairOverlay = bool(p, "crosshairOverlay", crosshairOverlay);
         hevcLossless = bool(p, "hevcLossless", hevcLossless);
         showIndicator = bool(p, "showIndicator", showIndicator);
-        showContainers = bool(p, "showContainers", showContainers);
+        // "Show containers" (before live look 3) became the hide switch "Menus"
+        if (p.containsKey("showContainers")) {
+            if (!p.containsKey("hideMenus")) {
+                hideMenus = !bool(p, "showContainers", true);
+            }
+            p.remove("showContainers");
+        }
         for (String h : HIDE_SETTINGS) {
             setHide(h, bool(p, h, hide(h)));
         }
         disableVignette = bool(p, "disableVignette", disableVignette);
         captureLive = bool(p, "captureLive", captureLive) || Boolean.getBoolean("aurender.diff");
         ffmpegPath = p.getProperty("ffmpegPath", ffmpegPath);
+        cursorFile = p.getProperty("cursorFile", cursorFile);
         encoderArgs = System.getProperty("aurender.encoderArgs", p.getProperty("encoderArgs", encoderArgs)).replace('~', ' ');
         rawEncoderArgs = System.getProperty("aurender.rawEncoderArgs", p.getProperty("rawEncoderArgs", rawEncoderArgs)).replace('~', ' ');
         encoderMode = p.getProperty("encoder", encoderMode);
@@ -487,13 +533,13 @@ public final class AurenderMod implements ClientModInitializer {
         p.setProperty("crosshairOverlay", Boolean.toString(crosshairOverlay));
         p.setProperty("hevcLossless", Boolean.toString(hevcLossless));
         p.setProperty("showIndicator", Boolean.toString(showIndicator));
-        p.setProperty("showContainers", Boolean.toString(showContainers));
         for (String h : HIDE_SETTINGS) {
             p.setProperty(h, Boolean.toString(hide(h)));
         }
         p.setProperty("disableVignette", Boolean.toString(disableVignette));
         p.setProperty("captureLive", Boolean.toString(captureLive));
         p.setProperty("ffmpegPath", ffmpegPath);
+        p.setProperty("cursorFile", cursorFile);
         p.setProperty("encoder", encoderMode);
         p.setProperty("vaapiDevice", vaapiDevice);
         p.setProperty("recordSound", Boolean.toString(recordSound));
@@ -561,13 +607,13 @@ public final class AurenderMod implements ClientModInitializer {
                 showIndicator = bool(given, key, showIndicator);
                 applied = Boolean.toString(showIndicator);
                 break;
-            case "showContainers":
-                showContainers = bool(given, key, showContainers);
-                applied = Boolean.toString(showContainers);
-                break;
             case "ffmpegPath":
                 ffmpegPath = given.getProperty(key);
                 applied = ffmpegPath;
+                break;
+            case "cursorFile":
+                cursorFile = given.getProperty(key);
+                applied = cursorFile;
                 break;
             case "vaapiDevice":
                 vaapiDevice = given.getProperty(key);
@@ -596,6 +642,8 @@ public final class AurenderMod implements ClientModInitializer {
             case "hideScoreboard":
             case "hideNametags":
             case "hideTabList":
+            case "hideMenus":
+            case "hideCursor":
                 setHide(key, bool(given, key, hide(key)));
                 applied = Boolean.toString(hide(key));
                 break;
@@ -633,6 +681,8 @@ public final class AurenderMod implements ClientModInitializer {
             case "hideScoreboard": return hideScoreboard;
             case "hideNametags": return hideNametags;
             case "hideTabList": return hideTabList;
+            case "hideMenus": return hideMenus;
+            case "hideCursor": return hideCursor;
             default: throw new IllegalArgumentException(key);
         }
     }
@@ -646,6 +696,8 @@ public final class AurenderMod implements ClientModInitializer {
             case "hideScoreboard": hideScoreboard = on; break;
             case "hideNametags": hideNametags = on; break;
             case "hideTabList": hideTabList = on; break;
+            case "hideMenus": hideMenus = on; break;
+            case "hideCursor": hideCursor = on; break;
             default: throw new IllegalArgumentException(key);
         }
     }

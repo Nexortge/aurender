@@ -18,6 +18,24 @@ abstract class LwjglMouseMixin {
         }
     }
 
+    /** Live look 3: where the mouse was, while a recorded screen draws (chat hover reads it here); the self-test's mouse live. */
+    @Inject(method = "getX", at = @At("HEAD"), cancellable = true, require = 0)
+    private static void aurender$recordedX(CallbackInfoReturnable<Integer> cir) {
+        int x = Inputs.mouseX();
+        if (x >= 0) {
+            cir.setReturnValue(x);
+        }
+    }
+
+    /** As getX. */
+    @Inject(method = "getY", at = @At("HEAD"), cancellable = true, require = 0)
+    private static void aurender$recordedY(CallbackInfoReturnable<Integer> cir) {
+        int y = Inputs.mouseY();
+        if (y >= 0) {
+            cir.setReturnValue(y);
+        }
+    }
+
     @Inject(method = "next", at = @At("HEAD"), cancellable = true, require = 0)
     private static void aurender$noEvents(CallbackInfoReturnable<Boolean> cir) {
         if (Inputs.blockEvents()) {

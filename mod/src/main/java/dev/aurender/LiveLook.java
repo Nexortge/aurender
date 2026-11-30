@@ -24,10 +24,20 @@ public final class LiveLook {
     /** Whether a screen counted as open when the world and hand were last drawn. */
     private static boolean screenWhileDrawing;
     /**
-     * The self-test's "before" diff: the replay runs as before live look 2 (no recorded inputs, no input handling in
-     * the replayed tick, the hotbar slot and movement input set after the tick). Recording is not affected.
+     * The self-test's "before" diff: the replay runs as before live look 3 (no recorded screens, mouse or cursor arrow,
+     * the GUI scale and the game's clock not from the recording, settings only as the recording starts). Recording is
+     * not affected.
      */
     static boolean oldBehaviour;
+    /** The player's GUI scale while a replayed frame draws with the recorded one (-1: not swapped). */
+    private static int savedGuiScale = -1;
+    /** The rebuilt recorded screen: the game's screen while the replayed frame draws, until it is drawn itself. */
+    private static GuiScreen recordedScreen;
+    /** What the last replayed frame drew (the self-test compares it with live): screen, mouse, typed chat, GUI scale. */
+    private static String drawnScreen = "none", drawnMouse = "", drawnInput = "";
+    private static int drawnScale;
+    /** The mouse when the live frame was drawn (LWJGL: pixels from the window's bottom left). */
+    private static int liveMouseX, liveMouseY;
     /**
      * The Tab list was drawn in the last HUD draw, so it is on the screen: HUD caches (Polydium) skip the HUD on most
      * frames and show the last one again.
@@ -73,8 +83,13 @@ public final class LiveLook {
     public static void beforeWorld() {
         Replay r = Replay.active;
         if (r == null) {
+            // the mouse this frame draws with (it is read again only after the frame is shown)
+            liveMouseX = Mouse.getX();
+            liveMouseY = Mouse.getY();
             return;
         }
+        // the world and its chunks never draw on the recorded clock (in case the hook after the HUD was missed)
+        ReplayClock.exit();
         Inputs.beginDraw(r.shownInput());
         Minecraft mc = Minecraft.getMinecraft();
         LookTrack.Look l = r.shownLook();
@@ -93,15 +108,99 @@ public final class LiveLook {
             hidden = mc.currentScreen;
             mc.currentScreen = null;
         }
+        if (oldBehaviour) {
+            return;
+        }
+        // live look 3: the GUI scale the player had, grown with the picture
+        java.util.Map<String, String> settings = r.shownSettings();
+        int liveScale = settings == null ? 0 : SettingsTrack.number(settings, GameOptions.SCALE, 0);
+        if (liveScale > 0 && savedGuiScale < 0) {
+            savedGuiScale = mc.gameSettings.guiScale;
+            mc.gameSettings.guiScale = ScreenTrack.guiScale(liveScale, SettingsTrack.number(settings, GameOptions.HEIGHT, mc.displayHeight), mc.displayHeight);
+        }
+        // and the screen the player had open: the game's screen while the world and HUD draw, as live (the chat shows
+        // as open, mods hide what they hide behind a menu); drawn itself after the HUD (beforeScreen)
+        if (hidden != null && !AurenderMod.lookHides("menus")) {
+            ScaledResolution sr = new ScaledResolution(mc);
+            recordedScreen = r.screens.prepare(r.shownScreen(), r.openRecordedContainer(), sr.getScaledWidth(), sr.getScaledHeight());
+            mc.currentScreen = recordedScreen;
+        }
     }
 
-    /** Right before the game checks for a screen to draw over the frame: the viewer's screen is back. */
-    public static void beforeScreen() {
+    /**
+     * Right after the HUD, before the game checks for a screen to draw over the frame: the recorded screen is drawn with
+     * the recorded mouse and the cursor arrow, then the viewer's screen and the player's GUI scale are back.
+     */
+    public static void beforeScreen(float partialTicks) {
+        Replay r = Replay.active;
+        Minecraft mc = Minecraft.getMinecraft();
+        if (r != null && !oldBehaviour) {
+            ReplayClock.enter(r.shownT());
+            drawRecordedScreen(r, mc, partialTicks);
+        }
+        recordedScreen = null;
+        ReplayClock.exit();
         Inputs.endDraw();
+        if (r != null) {
+            drawnScale = new ScaledResolution(mc).getScaleFactor();
+        }
+        if (savedGuiScale >= 0) {
+            mc.gameSettings.guiScale = savedGuiScale;
+            savedGuiScale = -1;
+        }
         if (hidden != null) {
-            Minecraft.getMinecraft().currentScreen = hidden;
+            mc.currentScreen = hidden;
             hidden = null;
         }
+    }
+
+    private static void drawRecordedScreen(Replay r, Minecraft mc, float partialTicks) {
+        GuiScreen g = recordedScreen;
+        drawnScreen = "none";
+        drawnMouse = "";
+        drawnInput = "";
+        r.coversCrosshair = false;
+        if (g == null) {
+            return;
+        }
+        ScaledResolution sr = new ScaledResolution(mc);
+        java.util.Map<String, String> settings = r.shownSettings();
+        int liveW = settings == null ? mc.displayWidth : SettingsTrack.number(settings, GameOptions.WIDTH, mc.displayWidth);
+        int liveH = settings == null ? mc.displayHeight : SettingsTrack.number(settings, GameOptions.HEIGHT, mc.displayHeight);
+        int[] m = r.shownMouse();
+        int rawX = -1, rawY = -1, x = -10000, y = -10000;
+        if (m != null) {
+            rawX = ScreenTrack.scaleMouse(m[0], liveW, mc.displayWidth);
+            rawY = ScreenTrack.scaleMouse(m[1], liveH, mc.displayHeight);
+            // as the game works it out from the mouse
+            x = rawX * sr.getScaledWidth() / mc.displayWidth;
+            y = sr.getScaledHeight() - rawY * sr.getScaledHeight() / mc.displayHeight - 1;
+        }
+        Inputs.screenMouse(rawX, rawY);
+        boolean drawn;
+        try {
+            drawn = r.screens.draw(g, x, y, partialTicks, settings);
+        } finally {
+            Inputs.screenMouse(-1, -1);
+        }
+        if (!drawn) {
+            return;
+        }
+        ScreenTrack.State s = r.shownScreen();
+        drawnScreen = ScreenTrack.name(s.kind);
+        drawnInput = s.kind == ScreenTrack.CHAT ? s.text : "";
+        drawnMouse = m == null ? "" : x + "," + y;
+        r.coversCrosshair = r.screens.coversCrosshair();
+        if (m != null && !AurenderMod.lookHides("cursor")) {
+            float ax = rawX * (float) sr.getScaledWidth() / mc.displayWidth;
+            float ay = (mc.displayHeight - 1 - rawY) * (float) sr.getScaledHeight() / mc.displayHeight;
+            CursorImage.draw(mc, ax, ay, (float) mc.displayHeight / Math.max(1, liveH), sr.getScaleFactor());
+        }
+    }
+
+    /** The mouse the live frame drew with, {x, y} in LWJGL's window pixels. */
+    static int[] liveMouse() {
+        return new int[]{liveMouseX, liveMouseY};
     }
 
     /**
@@ -110,17 +209,21 @@ public final class LiveLook {
      * skipped drawing it, it is drawn here, the way the game would have.
      */
     public static void afterDraw(float partialTicks) {
+        ReplayClock.exit();
         Inputs.endDraw();
         LiveCapture.frameFinished();
         GuiScreen screen = hidden;
         if (screen == null) {
+            if (recordedScreen != null || savedGuiScale >= 0) {
+                beforeScreen(partialTicks); // the hook after the HUD was not reached: the GUI scale goes back
+            }
             return;
         }
         if (!restoreMissed) {
             restoreMissed = true;
             AurenderMod.LOG.warn("[viewer] the screen check after the HUD was not reached; the viewer screen is drawn at the end of each frame");
         }
-        beforeScreen();
+        beforeScreen(partialTicks);
         Minecraft mc = Minecraft.getMinecraft();
         try {
             ScaledResolution sr = new ScaledResolution(mc);
@@ -133,9 +236,13 @@ public final class LiveLook {
         }
     }
 
-    /** The HUD is drawn afresh (not taken from a HUD cache). */
+    /** The HUD is drawn afresh (not taken from a HUD cache): in a replay, on the recording's clock (ReplayClock). */
     public static void hudStarted() {
         tabDrawn = false;
+        Replay r = Replay.active;
+        if (r != null && !oldBehaviour) {
+            ReplayClock.enter(r.shownT());
+        }
     }
 
     /** From the Tab list's own drawing. */
@@ -146,7 +253,7 @@ public final class LiveLook {
     /** The replay ended: the next one applies its view from scratch. */
     static void replayEnded() {
         appliedView = -1;
-        beforeScreen();
+        beforeScreen(0f);
     }
 
     /** Right after the world (and the hand) is drawn, before blur, shaders and the HUD. */
@@ -187,6 +294,27 @@ public final class LiveLook {
         Object shownName = shown == null ? null : net.minecraft.item.Item.itemRegistry.getNameForObject(shown.getItem());
         t.handItem = shown == null ? "none" : shownName == null ? "?" : shownName.toString();
         t.equip = hand.aurender$getEquippedProgress();
+        // live look 3
+        boolean replay = Replay.active != null;
+        if (replay) {
+            t.screen = drawnScreen;
+            t.mouse = drawnMouse;
+            t.chatInput = drawnInput;
+            t.guiScale = drawnScale;
+        } else {
+            ScreenTrack.State s = ScreenCapture.now(mc);
+            ScaledResolution sr = new ScaledResolution(mc);
+            t.screen = ScreenTrack.name(s.kind);
+            t.chatInput = s.kind == ScreenTrack.CHAT ? s.text : "";
+            t.mouse = s.kind == ScreenTrack.NONE ? "" : liveMouseX * sr.getScaledWidth() / mc.displayWidth + ","
+                    + (sr.getScaledHeight() - liveMouseY * sr.getScaledHeight() / mc.displayHeight - 1);
+            t.guiScale = sr.getScaleFactor();
+        }
+        ItemStack cursor = p == null ? null : p.inventory.getItemStack();
+        Object cursorName = cursor == null ? null : net.minecraft.item.Item.itemRegistry.getNameForObject(cursor.getItem());
+        t.cursorItem = cursor == null ? "" : cursorName + " x" + cursor.stackSize;
+        t.chat = ReplayChat.shownLines(mc, 5);
+        t.renderDistance = mc.gameSettings.renderDistanceChunks;
         return t;
     }
 }

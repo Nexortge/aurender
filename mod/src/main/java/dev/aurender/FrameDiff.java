@@ -53,6 +53,12 @@ final class FrameDiff {
         /** The item the hand shows and how far it is raised (it dips on a hotbar switch). */
         String handItem = "";
         float equip;
+        /**
+         * Live look 3: the open screen's kind, the mouse over it (GUI units, "" without a screen), the item on the
+         * cursor, the chat being typed, the GUI scale, the newest chat lines on screen and the world's render distance.
+         */
+        String screen = "none", mouse = "", cursorItem = "", chatInput = "", chat = "";
+        int guiScale, renderDistance;
 
         void write(DataOutput o) throws IOException {
             o.writeInt(view);
@@ -68,6 +74,13 @@ final class FrameDiff {
             o.writeUTF(target);
             o.writeUTF(handItem);
             o.writeFloat(equip);
+            o.writeUTF(screen);
+            o.writeUTF(mouse);
+            o.writeUTF(cursorItem);
+            o.writeUTF(chatInput);
+            o.writeUTF(chat);
+            o.writeInt(guiScale);
+            o.writeInt(renderDistance);
         }
 
         static Truth read(DataInput in) throws IOException {
@@ -85,13 +98,22 @@ final class FrameDiff {
             t.target = in.readUTF();
             t.handItem = in.readUTF();
             t.equip = in.readFloat();
+            t.screen = in.readUTF();
+            t.mouse = in.readUTF();
+            t.cursorItem = in.readUTF();
+            t.chatInput = in.readUTF();
+            t.chat = in.readUTF();
+            t.guiScale = in.readInt();
+            t.renderDistance = in.readInt();
             return t;
         }
 
         @Override
         public String toString() {
-            return String.format(Locale.ROOT, "view %d, fov %.2f/%.2f, use %d %s, fps %d, screen while drawing %b, sneak %b, slot %d, tab %b, %s, hand %s %.2f",
-                    view, worldFov, handFov, useCount, useItem, fps, screenWhileDrawing, sneak, slot, tab, target, handItem, equip);
+            return String.format(Locale.ROOT, "view %d, fov %.2f/%.2f, use %d %s, fps %d, screen while drawing %b, sneak %b, slot %d, tab %b, %s, hand %s %.2f, "
+                            + "screen %s mouse %s cursor %s typed \"%s\" gui %d rd %d, chat \"%s\"",
+                    view, worldFov, handFov, useCount, useItem, fps, screenWhileDrawing, sneak, slot, tab, target, handItem, equip,
+                    screen, mouse, cursorItem, chatInput, guiScale, renderDistance, chat);
         }
     }
 
@@ -216,11 +238,8 @@ final class FrameDiff {
         feature(out, seconds, "item use", live.useCount == replay.useCount && live.useItem.equals(replay.useItem),
                 live.useCount + " " + live.useItem, replay.useCount + " " + replay.useItem);
         feature(out, seconds, "FPS counter", live.fps == replay.fps, live.fps, replay.fps);
-        // a screen the player had open live (inventory, chest) is drawn over the replay without being open: screens
-        // are live look 3's; the other way round (the replay drew with a screen open that live had not) is a fault
-        feature(out, seconds, "menu open while drawing", live.screenWhileDrawing || !replay.screenWhileDrawing,
-                live.screenWhileDrawing, replay.screenWhileDrawing);
-        feature(out, seconds, "player's screen open while drawing (live look 3)", !live.screenWhileDrawing || replay.screenWhileDrawing,
+        // the player's own screen counts as open while the world draws, as live (live look 3)
+        feature(out, seconds, "menu open while drawing", live.screenWhileDrawing == replay.screenWhileDrawing,
                 live.screenWhileDrawing, replay.screenWhileDrawing);
         feature(out, seconds, "sneak", live.sneak == replay.sneak, live.sneak, replay.sneak);
         feature(out, seconds, "held slot", live.slot == replay.slot, live.slot, replay.slot);
@@ -228,6 +247,13 @@ final class FrameDiff {
         feature(out, seconds, "crosshair target", live.target.equals(replay.target), live.target, replay.target);
         feature(out, seconds, "hand item", live.handItem.equals(replay.handItem) && Math.abs(live.equip - replay.equip) < 0.02f,
                 String.format(Locale.ROOT, "%s %.2f", live.handItem, live.equip), String.format(Locale.ROOT, "%s %.2f", replay.handItem, replay.equip));
+        feature(out, seconds, "open screen", live.screen.equals(replay.screen), live.screen, replay.screen);
+        feature(out, seconds, "mouse", live.mouse.equals(replay.mouse), live.mouse, replay.mouse);
+        feature(out, seconds, "cursor item", live.cursorItem.equals(replay.cursorItem), live.cursorItem, replay.cursorItem);
+        feature(out, seconds, "typed chat", live.chatInput.equals(replay.chatInput), live.chatInput, replay.chatInput);
+        feature(out, seconds, "GUI scale", live.guiScale == replay.guiScale, live.guiScale, replay.guiScale);
+        feature(out, seconds, "chat lines", live.chat.equals(replay.chat), live.chat, replay.chat);
+        feature(out, seconds, "render distance", live.renderDistance == replay.renderDistance, live.renderDistance, replay.renderDistance);
         return out.toString();
     }
 

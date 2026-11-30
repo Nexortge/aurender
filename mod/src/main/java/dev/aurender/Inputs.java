@@ -160,6 +160,29 @@ public final class Inputs {
         return ticking && shown != null;
     }
 
+    // ---- live look 3: the mouse position ----
+
+    /** The mouse a recorded screen draws with (window pixels), -1: none. */
+    private static int screenX = -1, screenY = -1;
+    /** The self-test script's mouse while it plays live (window pixels), -1: the real one. */
+    static int scriptX = -1, scriptY = -1;
+
+    /** A recorded screen draws with the mouse at (x, y) in window pixels; -1, -1 when it is done. */
+    static void screenMouse(int x, int y) {
+        screenX = x;
+        screenY = y;
+    }
+
+    /** Mouse#getX: the recorded mouse while a recorded screen draws, the script's in the self-test, else -1 (the real one). */
+    public static int mouseX() {
+        return screenX >= 0 ? screenX : scriptX;
+    }
+
+    /** Mouse#getY, as mouseX. */
+    public static int mouseY() {
+        return screenY >= 0 ? screenY : scriptY;
+    }
+
     /** Minecraft#isIntegratedServerRunning while a replayed frame draws: as it was live (-1 = the game's own). */
     public static int singleplayer() {
         InputTrack.State s = shown;

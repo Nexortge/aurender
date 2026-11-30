@@ -111,6 +111,19 @@ abstract class PlayerControllerMPMixin {
         }
     }
 
+    /** Live look 3: the client's own inventory click goes into the recording (after the sandbox, so never in a replay). */
+    @Inject(method = "windowClick", at = @At("HEAD"), require = 0)
+    private void aurender$clickStart(int windowId, int slotId, int button, int mode, net.minecraft.entity.player.EntityPlayer player,
+                                     CallbackInfoReturnable<ItemStack> cir) {
+        AurenderMod.windowClickStart(player);
+    }
+
+    @Inject(method = "windowClick", at = @At("RETURN"), require = 0)
+    private void aurender$clickEnd(int windowId, int slotId, int button, int mode, net.minecraft.entity.player.EntityPlayer player,
+                                   CallbackInfoReturnable<ItemStack> cir) {
+        AurenderMod.windowClickEnd(windowId, player);
+    }
+
     @Inject(method = {"onPlayerRightClick", "onPlayerDestroyBlock", "sendUseItem"}, at = @At("HEAD"))
     private void aurender$predictStart(CallbackInfoReturnable<Boolean> cir) {
         AurenderMod.predicting(true);

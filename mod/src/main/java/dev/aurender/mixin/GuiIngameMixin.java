@@ -19,7 +19,6 @@ abstract class GuiIngameMixin {
     @Inject(method = "renderGameOverlay", at = @At("RETURN"))
     private void aurender$indicator(float partialTick, CallbackInfo ci) {
         AurenderMod.renderIndicator();
-        AurenderMod.drawRecordedContainer(partialTick);
     }
 
     @Inject(method = "showCrosshair", at = @At("RETURN"))

@@ -19,13 +19,13 @@ final class ReplayMenuScreen extends GuiScreen {
     private static final double[] INTENSITIES = {0.25, 0.5, 0.75, 1.0, 1.5, 2.0};
 
     private static final int RESUME = 0, OPTIONS = 1, FPS_BTN = 2, SUB_BTN = 3, RENDER = 4, QUIT = 5, BLEND_BTN = 6, OUT_BTN = 7, ENC_BTN = 8, GAME_MENU_BTN = 9,
-            RES_BTN = 11, CONTAINERS_BTN = 12, WEIGHT_BTN = 13, INTENSITY_BTN = 14;
+            RES_BTN = 11, MENUS_BTN = 12, WEIGHT_BTN = 13, INTENSITY_BTN = 14;
     /** Render size presets (0 x 0 = the window's size); any other size is typed into the box beside the button. */
     private static final int[][] SIZES = {{0, 0}, {1280, 720}, {1920, 1080}, {2560, 1440}, {3840, 2160}};
     /** Same bounds as renderWidth/renderHeight in aurender.properties. */
     static final int MIN_SIZE = 16, MAX_W = 7680, MAX_H = 4320;
 
-    private GuiButton fpsButton, subButton, blendButton, outButton, encButton, resButton, containersButton, weightButton, intensityButton;
+    private GuiButton fpsButton, subButton, blendButton, outButton, encButton, resButton, menusButton, weightButton, intensityButton;
     /** Layout: where the title, the two column headings and the hint line go (two columns when the screen is wide enough). */
     private int titleY, headY, hintY, leftX, rightX;
     private boolean twoColumns;
@@ -103,7 +103,7 @@ final class ReplayMenuScreen extends GuiScreen {
         resField = newField(resX = x + 134, resY = y + 5 * pitch + 1, RES_W, BOX_H);
         resField.setMaxStringLength(9);
         resetResField();
-        containersButton = new GuiButton(CONTAINERS_BTN, x, y + 6 * pitch, 200, 20, "");
+        menusButton = new GuiButton(MENUS_BTN, x, y + 6 * pitch, 200, 20, "");
         buttonList.add(fpsButton);
         buttonList.add(blendButton);
         buttonList.add(subButton);
@@ -112,7 +112,7 @@ final class ReplayMenuScreen extends GuiScreen {
         buttonList.add(outButton);
         buttonList.add(encButton);
         buttonList.add(resButton);
-        buttonList.add(containersButton);
+        buttonList.add(menusButton);
     }
 
     /** Self-test: the screen size, the layout and whether every row, box and the hint line stay on the screen. */
@@ -164,7 +164,7 @@ final class ReplayMenuScreen extends GuiScreen {
         weightButton.enabled = AurenderMod.blend;
         encButton.displayString = "Enc: " + Encoders.label();
         outButton.displayString = "Output: " + (AurenderMod.outputPng ? "PNG" : "video");
-        containersButton.displayString = "Show opened chests: " + (AurenderMod.showContainers ? "ON" : "OFF");
+        menusButton.displayString = "Show menus: " + (AurenderMod.hideMenus ? "OFF" : "ON");
         resButton.displayString = "Size: " + (AurenderMod.renderWidth > 0 ? AurenderMod.renderWidth + "x" + AurenderMod.renderHeight
                 : "window " + mc.displayWidth + "x" + mc.displayHeight);
     }
@@ -414,8 +414,8 @@ final class ReplayMenuScreen extends GuiScreen {
                 AurenderMod.outputPng = !AurenderMod.outputPng;
                 refreshLabels();
                 break;
-            case CONTAINERS_BTN:
-                AurenderMod.showContainers = !AurenderMod.showContainers;
+            case MENUS_BTN:
+                AurenderMod.hideMenus = !AurenderMod.hideMenus;
                 refreshLabels();
                 break;
             case GAME_MENU_BTN:

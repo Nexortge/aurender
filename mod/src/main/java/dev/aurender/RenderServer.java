@@ -40,7 +40,7 @@ final class RenderServer {
     private int outputFps, subframes, maxSeconds, renderWidth, renderHeight;
     private double shutter;
     private String weighting;
-    private boolean exportVideo, blend, outputPng, showContainers;
+    private boolean exportVideo, blend, outputPng, hideMenus;
     private float fov, gamma;
     private int renderDistance, particles;
     private boolean bobbing;
@@ -161,7 +161,7 @@ final class RenderServer {
         exportVideo = AurenderMod.exportVideo;
         blend = AurenderMod.blend;
         outputPng = AurenderMod.outputPng;
-        showContainers = AurenderMod.showContainers;
+        hideMenus = AurenderMod.hideMenus;
         GameSettings gs = mc.gameSettings;
         fov = gs.fovSetting;
         gamma = gs.gammaSetting;
@@ -186,7 +186,7 @@ final class RenderServer {
         AurenderMod.exportVideo = exportVideo;
         AurenderMod.blend = blend;
         AurenderMod.outputPng = outputPng;
-        AurenderMod.showContainers = showContainers;
+        AurenderMod.hideMenus = hideMenus;
         GameSettings gs = mc.gameSettings;
         gs.fovSetting = fov;
         gs.gammaSetting = gamma;

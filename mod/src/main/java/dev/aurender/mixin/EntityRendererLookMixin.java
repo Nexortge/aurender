@@ -50,7 +50,7 @@ abstract class EntityRendererLookMixin {
             slice = @Slice(from = @At(value = "INVOKE", target = "Lnet/minecraft/client/gui/GuiIngame;renderGameOverlay(F)V")),
             at = @At(value = "INVOKE", target = "Lnet/minecraft/profiler/Profiler;endSection()V", ordinal = 0), require = 0)
     private void aurender$beforeScreen(float partialTicks, long nanoTime, CallbackInfo ci) {
-        LiveLook.beforeScreen();
+        LiveLook.beforeScreen(partialTicks);
     }
 
     @Inject(method = "updateCameraAndRender", at = @At("RETURN"))

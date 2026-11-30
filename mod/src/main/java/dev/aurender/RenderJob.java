@@ -134,7 +134,8 @@ final class RenderJob {
                 AurenderMod.renderHeight = intOr("height", 0, 0, ReplayMenuScreen.MAX_H) / 2 * 2;
             }
             if (p.getProperty("showContainers") != null) {
-                AurenderMod.showContainers = Boolean.parseBoolean(p.getProperty("showContainers").trim());
+                // the replay editor's chest switch is the hide switch "Menus" since live look 3
+                AurenderMod.hideMenus = !Boolean.parseBoolean(p.getProperty("showContainers").trim());
             }
             // the editor's look options (HUD, hidden things, FOV, time, ...), for this render only
             RenderLook.load(p);

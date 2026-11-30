@@ -70,10 +70,6 @@ public final class AurenderConfig extends Config {
             description = "Show the red REC mark on screen while recording.")
     public static boolean showIndicator = true;
 
-    @Switch(title = "Show containers", category = SETTINGS, subcategory = RECORDING,
-            description = "Draw the chests and inventories you opened while recording in the viewer and in videos.")
-    public static boolean showContainers = true;
-
     // ---- Replays -------------------------------------------------------------------------------------------------
 
     @Switch(title = "Replay buffer", category = SETTINGS, subcategory = REPLAYS,
@@ -90,6 +86,10 @@ public final class AurenderConfig extends Config {
 
     @Slider(title = "Sound volume", category = SETTINGS, subcategory = REPLAYS, min = 0, max = 100, step = 1)
     public static float soundVolume = 50;
+
+    @Text(title = "Cursor image", category = SETTINGS, subcategory = REPLAYS,
+            description = "Drawn over menus in replays. Empty = your desktop's cursor. Or the path to a .png (tip at its top left) or a Linux cursor file.")
+    public static String cursorFile = "";
 
     // ---- Sound (SoundCapture) -------------------------------------------------------------------------------------
 
@@ -161,6 +161,12 @@ public final class AurenderConfig extends Config {
     @Switch(title = "Tab list", category = HIDE, subcategory = HIDE_WHERE)
     public static boolean hideTabList = false;
 
+    @Switch(title = "Menus", category = HIDE, subcategory = HIDE_WHERE)
+    public static boolean hideMenus = false;
+
+    @Switch(title = "Cursor arrow", category = HIDE, subcategory = HIDE_WHERE)
+    public static boolean hideCursor = false;
+
     // ---------------------------------------------------------------------------------------------------------------
 
     private static AurenderConfig instance;
@@ -180,10 +186,10 @@ public final class AurenderConfig extends Config {
         saveOnChange("savedSound");
         saveOnChange("soundVolume");
         saveOnChange("showIndicator");
-        saveOnChange("showContainers");
         saveOnChange("recordSound");
         saveOnChange("recordMic");
         saveOnChange("ffmpegPath");
+        saveOnChange("cursorFile");
         saveOnChange("vaapiDevice");
         saveOnChange("warmupFrames");
         saveOnChange("asyncReadback");
@@ -216,10 +222,10 @@ public final class AurenderConfig extends Config {
             case "savedSound": return ReplaySounds.nameAt(savedSound);
             case "soundVolume": return Math.round(soundVolume);
             case "showIndicator": return showIndicator;
-            case "showContainers": return showContainers;
             case "recordSound": return recordSound;
             case "recordMic": return recordMic;
             case "ffmpegPath": return ffmpegPath;
+            case "cursorFile": return cursorFile;
             case "vaapiDevice": return vaapiDevice;
             case "warmupFrames": return warmupFrames;
             case "asyncReadback": return asyncReadback;
@@ -230,6 +236,8 @@ public final class AurenderConfig extends Config {
             case "hideScoreboard": return hideScoreboard;
             case "hideNametags": return hideNametags;
             case "hideTabList": return hideTabList;
+            case "hideMenus": return hideMenus;
+            case "hideCursor": return hideCursor;
             default: throw new IllegalArgumentException(option);
         }
     }
@@ -247,10 +255,10 @@ public final class AurenderConfig extends Config {
         savedSound = ReplaySounds.indexOf(AurenderMod.savedSound);
         soundVolume = AurenderMod.soundVolume;
         showIndicator = AurenderMod.showIndicator;
-        showContainers = AurenderMod.showContainers;
         recordSound = AurenderMod.recordSound;
         recordMic = AurenderMod.recordMic;
         ffmpegPath = AurenderMod.ffmpegPath;
+        cursorFile = AurenderMod.cursorFile;
         vaapiDevice = AurenderMod.vaapiDevice;
         warmupFrames = AurenderMod.warmupFrames;
         asyncReadback = AurenderMod.asyncReadback;
@@ -261,6 +269,8 @@ public final class AurenderConfig extends Config {
         hideScoreboard = AurenderMod.hideScoreboard;
         hideNametags = AurenderMod.hideNametags;
         hideTabList = AurenderMod.hideTabList;
+        hideMenus = AurenderMod.hideMenus;
+        hideCursor = AurenderMod.hideCursor;
 
         recordings.build(tree);
         replays.build(tree);

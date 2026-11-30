@@ -28,7 +28,12 @@
     "KeyBindingAccessor",
     "KeyBindingMixin",
     "GuiPlayerTabOverlayMixin",
-    "ItemRendererAccessor"
+    "ItemRendererAccessor",
+    "GuiChatAccessor",
+    "GuiSlotAccessor",
+    "GuiOptionSliderAccessor",
+    "GuiNewChatAccessor",
+    "ChatCompactClockMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -45,6 +45,15 @@ abstract class MinecraftMixin {
         }
     }
 
+    /** Live look 3: while a replay ticks or draws the HUD and its screen, the game's clock reads the recording's time. */
+    @Inject(method = "getSystemTime", at = @At("HEAD"), cancellable = true, require = 0)
+    private static void aurender$recordedClock(CallbackInfoReturnable<Long> cir) {
+        long t = dev.aurender.ReplayClock.read();
+        if (t >= 0) {
+            cir.setReturnValue(t);
+        }
+    }
+
     @Inject(method = "runGameLoop", at = @At("HEAD"))
     private void aurender$renderStart(CallbackInfo ci) {
         AurenderMod.onRenderStart();
