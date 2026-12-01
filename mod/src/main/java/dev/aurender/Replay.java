@@ -389,10 +389,11 @@ final class Replay {
             AurenderMod.LOG.warn("Leave the world first, then start a replay from the main menu.");
             return;
         }
+        Replay r = null;
         try {
             Recording rec = Recording.load(file);
             String base = file.getName().replaceAll("\\.aur$", "");
-            Replay r = new Replay(rec, file, jobOut != null ? jobOut : freeOutput(Library.videosFor(file), base), diffMode, preview);
+            r = new Replay(rec, file, jobOut != null ? jobOut : freeOutput(Library.videosFor(file), base), diffMode, preview);
             if (jobOut != null) {
                 r.range.start = Math.max(0, jobStart);
                 r.range.end = jobEnd > jobStart ? jobEnd : (rec.endTime() - rec.startTime()) / 1e9;
@@ -405,6 +406,14 @@ final class Replay {
         } catch (Throwable t) {
             AurenderMod.LOG.error("Could not start replay", t);
             active = null;
+            if (r != null && r.savedTimer != null) {
+                // begin() got part of the way (the game's clock frozen, settings changed): undo it, back to the menu
+                try {
+                    r.finish("error");
+                } catch (Throwable t2) {
+                    AurenderMod.LOG.error("Could not undo the failed replay start", t2);
+                }
+            }
             DynamicFps.resume();
         }
     }

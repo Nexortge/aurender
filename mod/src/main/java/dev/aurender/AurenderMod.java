@@ -87,11 +87,22 @@ public final class AurenderMod implements ClientModInitializer {
     private static final ConcurrentLinkedQueue<Runnable> NEXT_TICK = new ConcurrentLinkedQueue<Runnable>();
 
     /**
-     * Runs {@code r} at the end of the next client tick, outside any screen's input handling: for actions that swap the
-     * screen or load a world from a OneConfig click (Compose would otherwise still be dispatching on the old screen).
+     * Runs {@code r} at the end of the next client tick, or at the start of the next frame if that comes first (the
+     * viewer runs no client ticks of its own), outside any screen's input handling: for actions that swap the screen
+     * or load a world from a OneConfig click (Compose would otherwise still be dispatching on the old screen).
      */
     static void nextTick(Runnable r) {
         NEXT_TICK.add(r);
+    }
+
+    private static void runQueued() {
+        for (Runnable r; (r = NEXT_TICK.poll()) != null; ) {
+            try {
+                r.run();
+            } catch (Throwable t) {
+                problem("next tick", t);
+            }
+        }
     }
 
     @Override
@@ -223,13 +234,7 @@ public final class AurenderMod implements ClientModInitializer {
             }
             RenderJob.tick();
             RenderServer.tick();
-            for (Runnable r; (r = NEXT_TICK.poll()) != null; ) {
-                try {
-                    r.run();
-                } catch (Throwable t) {
-                    problem("next tick", t);
-                }
-            }
+            runQueued();
             Minecraft mc = Minecraft.getMinecraft();
             if (mc.effectRenderer != null && !(mc.effectRenderer instanceof DeterministicEffectRenderer)) {
                 if (mc.effectRenderer.getClass() == EffectRenderer.class) {
@@ -255,6 +260,7 @@ public final class AurenderMod implements ClientModInitializer {
 
     public static void onRenderStart() {
         HiddenWindow.poll();
+        runQueued();
         try {
             if (selfTest != null) {
                 selfTest.onRenderStart();

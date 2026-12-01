@@ -16,6 +16,14 @@ final class ViewerScreen extends OneConfigComposeScreen {
     private static final int SDL_ESCAPE = 41;
 
     private final ViewerTimeline timeline = new ViewerTimeline();
+    /**
+     * Drawn every frame (Continuous), so the panel never shows an old picture of itself: much of what it shows comes
+     * from outside Compose (the replay, the render's progress; see ViewerPanel.poll).
+     */
+    ViewerScreen() {
+        super(org.polyfrost.oneconfig.internal.legacy.chat.Component.empty(), null, RenderMode.Continuous);
+    }
+
     /** When the panel last looked at the values it shows from outside Compose (ViewerPanel.poll). */
     private long lastPoll;
     /** The key event being handled reached the viewer's keys: neither the panel nor a text box took it. */
@@ -66,6 +74,8 @@ final class ViewerScreen extends OneConfigComposeScreen {
         if (r != null && r.drawingOwnFrame()) {
             return; // the replay drawing its own frame: nothing of the viewer belongs in it
         }
+        ViewerPanel.frame();
+        TextInputGuard.keepOn();
         long now = System.nanoTime();
         if (now - lastPoll > 200_000_000L) {
             lastPoll = now;
@@ -157,7 +167,7 @@ final class ViewerScreen extends OneConfigComposeScreen {
             }
             return true;
         }
-        if (getOptions().isCapturingInput() || !viewerKey(Keyboard.getEventCharacter(), Keyboard.getEventKey())) {
+        if (ViewerPanel.typing() || !viewerKey(Keyboard.getEventCharacter(), Keyboard.getEventKey())) {
             return false;
         }
         keyLeftOver = true;

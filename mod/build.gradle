@@ -104,6 +104,8 @@ dependencies {
     gameLibs("org.polyfrost.oneconfig:1.8.9-ornithe:${project.oneconfig_version}") { transitive = false }
     gameLibs("org.polyfrost:polycompose-1.8.9-ornithe:${project.polycompose_version}") { transitive = false }
     compileOnly fileTree(layout.buildDirectory.dir('named-game-libs')).builtBy(remapGameLibs)
+    // OneConfig's chat Component (the Compose screen's title) is a brigadier Message; OneConfig bundles brigadier
+    compileOnly 'com.mojang:brigadier:1.0.18'
     // JetBrains Compose Multiplatform, the version polycompose bundles (polycompose-1.8.9-ornithe-3.0.10: 1.13.0-alpha02)
     compileOnly "org.jetbrains.compose.foundation:foundation-desktop:${project.compose_version}"
 }

@@ -18,13 +18,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -63,8 +63,30 @@ internal object ViewerPanel {
     private var blendingOpen by mutableStateOf(true)
     private var lookOpen by mutableStateOf(false)
     private var outputOpen by mutableStateOf(true)
-    /** Counts changes made here: the values live in AurenderMod, outside Compose, and the panel redraws from them. */
-    private var edits by mutableIntStateOf(0)
+    /**
+     * The export settings as the panel shows them: a copy in Compose state of the values in AurenderMod (outside
+     * Compose), taken again after every change made here and by [poll]. The panel reads only this copy, so Compose knows
+     * what to draw again when a value changes (reading AurenderMod directly, a changed number stayed on screen as it was).
+     */
+    private class Exports(
+        val fps: Int, val blend: Boolean, val subframes: Int, val shutter: Double, val weighting: String,
+        val width: Int, val height: Int, val png: Boolean, val encoderArgs: String, val recorded: Boolean,
+        val hides: Map<String, Boolean>,
+    ) {
+        override fun equals(other: Any?) = other is Exports && fields() == other.fields()
+        override fun hashCode() = fields().hashCode()
+        private fun fields() = listOf(fps, blend, subframes, shutter, weighting, width, height, png, encoderArgs, recorded, hides)
+
+        companion object {
+            fun now() = Exports(
+                AurenderMod.outputFps, AurenderMod.blend, AurenderMod.subframes, AurenderMod.shutter, AurenderMod.weighting,
+                AurenderMod.renderWidth, AurenderMod.renderHeight, AurenderMod.outputPng, AurenderMod.encoderArgs,
+                AurenderMod.useRecordedSettings, AurenderMod.HIDE_SETTINGS.associateWith { AurenderMod.hide(it) },
+            )
+        }
+    }
+
+    private var v by mutableStateOf(Exports.now())
 
     @JvmStatic
     fun toggle() {
@@ -84,6 +106,18 @@ internal object ViewerPanel {
     @JvmStatic
     fun menuOpen(): Boolean = menu
 
+    /** The boxes in the panel that have the keyboard now (a number or text box being typed in). */
+    private val typingIn = HashSet<String>()
+
+    /** True while a box in the panel has the keyboard: the viewer's keys (Space, I, O, X, ...) are typing then. */
+    @JvmStatic
+    fun typing(): Boolean = typingIn.isNotEmpty()
+
+    /** Marks a box: while it (or anything in it) has the focus, [typing] is true. */
+    private fun Modifier.typingBox(name: String): Modifier = onFocusChanged {
+        if (it.hasFocus) typingIn.add(name) else typingIn.remove(name)
+    }
+
     /** Esc: closes the menu or the large-render check when one is open; false when none was. */
     @JvmStatic
     fun closeDialog(): Boolean {
@@ -102,7 +136,7 @@ internal object ViewerPanel {
     }
 
     private fun changed() {
-        edits++
+        v = Exports.now()
     }
 
     // ---- layout -------------------------------------------------------------------------------------------------
@@ -116,7 +150,10 @@ internal object ViewerPanel {
                     ViewerFrame.panelAt(it.positionInRoot().x, it.findRootCoordinates().size.width.toFloat())
                 })
                 DisposableEffect(Unit) {
-                    onDispose { ViewerFrame.panelAt(0f, 0f) }
+                    onDispose {
+                        ViewerFrame.panelAt(0f, 0f)
+                        typingIn.clear() // a hidden panel has no box with the keyboard
+                    }
                 }
             }
         }
@@ -129,7 +166,6 @@ internal object ViewerPanel {
         val theme = OneConfigTheme.current
         val gutter = theme.spacing.pageGutter
         seen.let { } // read, so the panel redraws when something outside Compose changed (poll)
-        edits.let { }
         val r = Replay.active
         val rendering = r != null && r.rendering()
         Column(modifier.background(theme.pageBackground).padding(gutter)) {
@@ -166,7 +202,22 @@ internal object ViewerPanel {
     @JvmStatic
     fun poll() {
         val now = outsideState()
-        if (now != seen) Snapshot.withMutableSnapshot { seen = now }
+        val exports = Exports.now()
+        if (now != seen || exports != v) {
+            Snapshot.withMutableSnapshot {
+                seen = now
+                v = exports
+            }
+        }
+    }
+
+    /**
+     * Every frame of the viewer: tells Compose about values changed since the last one (a click in the panel, a key in
+     * a box), so they are drawn at once and not only when something else makes Compose look again.
+     */
+    @JvmStatic
+    fun frame() {
+        Snapshot.sendApplyNotifications()
     }
 
     /** What the panel shows from outside Compose, as one value: when it changes, the panel is drawn again. */
@@ -175,9 +226,7 @@ internal object ViewerPanel {
         return listOf(
             r, r?.isPreview, r?.rendering(), r?.renderedTo(), r?.renderStopped(), r?.rangeLabel(),
             r?.let { (it.jobProgress() * 100).roundToInt() }, r?.let { it.renderSecondsLeft().roundToInt() },
-            AurenderMod.outputFps, AurenderMod.blend, AurenderMod.subframes, AurenderMod.shutter, AurenderMod.weighting,
-            AurenderMod.renderWidth, AurenderMod.renderHeight, AurenderMod.outputPng, AurenderMod.encoderArgs,
-            AurenderMod.useRecordedSettings, hides.map { AurenderMod.hide(it.first) }, Encoders.autoArgsIfKnown(),
+            Encoders.autoArgsIfKnown(),
         )
     }
 
@@ -206,24 +255,25 @@ internal object ViewerPanel {
     private fun Number(label: String, value: Float, range: ClosedFloatingPointRange<Float>, decimals: Int, step: Float,
                        onChange: (Float) -> Unit) {
         Line(label) {
-            NumberField(value, { onChange(it); changed() }, Modifier.width(110.dp), range = range, step = step, decimals = decimals)
+            NumberField(value, { onChange(it); changed() }, Modifier.width(110.dp).typingBox(label),
+                range = range, step = step, decimals = decimals)
         }
     }
 
     @Composable
     private fun Blending() {
-        Section("Blending", blendingOpen, { blendingOpen = !blendingOpen }, AurenderMod.blend, {
+        Section("Blending", blendingOpen, { blendingOpen = !blendingOpen }, v.blend, {
             AurenderMod.blend = it
             changed()
         }) {
-            Number("Output fps", AurenderMod.outputFps.toFloat(), 1f..1_000_000f, 0, 1f) { AurenderMod.outputFps = it.roundToInt().coerceAtLeast(1) }
-            if (AurenderMod.blend) {
-                Number("Subframes", AurenderMod.subframes.toFloat(), 1f..Float.MAX_VALUE, 0, 1f) { AurenderMod.subframes = it.roundToInt().coerceAtLeast(1) }
-                Number("Intensity", AurenderMod.shutter.toFloat(), BlendPlan.MIN_INTENSITY.toFloat()..BlendPlan.MAX_INTENSITY.toFloat(), 2, 0.05f) {
+            Number("Output fps", v.fps.toFloat(), 1f..1_000_000f, 0, 1f) { AurenderMod.outputFps = it.roundToInt().coerceAtLeast(1) }
+            if (v.blend) {
+                Number("Subframes", v.subframes.toFloat(), 1f..Float.MAX_VALUE, 0, 1f) { AurenderMod.subframes = it.roundToInt().coerceAtLeast(1) }
+                Number("Intensity", v.shutter.toFloat(), BlendPlan.MIN_INTENSITY.toFloat()..BlendPlan.MAX_INTENSITY.toFloat(), 2, 0.05f) {
                     AurenderMod.shutter = BlendPlan.clampIntensity(it.toDouble())
                 }
                 Line("Weighting") {
-                    Select(BlendPlan.normalizeName(AurenderMod.weighting), BlendPlan.WEIGHTINGS.toList(), {
+                    Select(BlendPlan.normalizeName(v.weighting), BlendPlan.WEIGHTINGS.toList(), {
                         AurenderMod.weighting = it
                         changed()
                     }, Modifier.width(150.dp), label = { BlendPlan.label(it) })
@@ -243,7 +293,7 @@ internal object ViewerPanel {
         Section("Look", lookOpen, { lookOpen = !lookOpen }) {
             for ((key, label) in hides) {
                 Line(label) {
-                    Switch(checked = AurenderMod.hide(key), onCheckedChange = {
+                    Switch(checked = v.hides[key] == true, onCheckedChange = {
                         AurenderMod.applySetting(key, it.toString())
                         AurenderConfig.hideChanged(key, it)
                         changed()
@@ -251,7 +301,7 @@ internal object ViewerPanel {
                 }
             }
             Line("Use recorded settings") {
-                Switch(checked = AurenderMod.useRecordedSettings, onCheckedChange = {
+                Switch(checked = v.recorded, onCheckedChange = {
                     AurenderMod.applySetting("useRecordedSettings", it.toString())
                     Replay.active?.useRecordedSettings(it)
                     changed()
@@ -267,7 +317,7 @@ internal object ViewerPanel {
     @Composable
     private fun Output() {
         Section("Output", outputOpen, { outputOpen = !outputOpen }) {
-            val current = intArrayOf(AurenderMod.renderWidth, AurenderMod.renderHeight)
+            val current = intArrayOf(v.width, v.height)
             val presets = ExportSettings.SIZES
             val preset = presets.indexOfFirst { it.contentEquals(current) } // -1: a typed size
             Line("Resolution") {
@@ -279,23 +329,23 @@ internal object ViewerPanel {
             }
             SizeField()
             Line("Output") {
-                Select(AurenderMod.outputPng, listOf(false, true), {
+                Select(v.png, listOf(false, true), {
                     AurenderMod.outputPng = it
                     changed()
                 }, Modifier.width(150.dp), label = { if (it) "PNG images" else "Video" })
             }
-            if (!AurenderMod.outputPng) EncoderField()
+            if (!v.png) EncoderField()
         }
     }
 
     /** Any size, typed as 2560x1080; Enter sets it. */
     @Composable
     private fun SizeField() {
-        val shownSize = "${ExportSettings.renderWidth()}x${ExportSettings.renderHeight()}"
+        val shownSize = if (v.width > 0) "${v.width}x${v.height}" else "${ExportSettings.renderWidth()}x${ExportSettings.renderHeight()}"
         var typed by remember(shownSize) { mutableStateOf(shownSize) }
         val valid = ExportSettings.parseSize(typed) != null
         Line("Size") {
-            TextField(typed, { typed = it }, Modifier.width(150.dp), invalid = !valid, onSubmit = {
+            TextField(typed, { typed = it }, Modifier.width(150.dp).typingBox("size"), invalid = !valid, onSubmit = {
                 ExportSettings.parseSize(typed)?.let {
                     AurenderMod.renderWidth = it[0]
                     AurenderMod.renderHeight = it[1]
@@ -309,10 +359,10 @@ internal object ViewerPanel {
     @Composable
     private fun EncoderField() {
         val auto = Encoders.autoArgsIfKnown() ?: ""
-        var typed by remember(AurenderMod.encoderArgs) { mutableStateOf(AurenderMod.encoderArgs) }
+        var typed by remember(v.encoderArgs) { mutableStateOf(v.encoderArgs) }
         Column(Modifier.fillMaxWidth()) {
             Text("Encoder", legacyFormatting = false)
-            TextField(typed, { typed = it }, Modifier.fillMaxWidth(), placeholder = auto, onSubmit = {
+            TextField(typed, { typed = it }, Modifier.fillMaxWidth().typingBox("encoder"), placeholder = auto, onSubmit = {
                 val own = typed.trim().let { if (it == auto) "" else it }
                 AurenderMod.applySetting("encoderArgs", own)
                 typed = own
@@ -338,6 +388,7 @@ internal object ViewerPanel {
 
     @Composable
     private fun ColumnScope.Progress(r: Replay) {
+        seen.let { } // read, so this is drawn again as the render goes on (poll)
         val theme = OneConfigTheme.current
         Spacer(Modifier.weight(1f))
         val p = r.jobProgress()
@@ -352,6 +403,7 @@ internal object ViewerPanel {
 
     @Composable
     private fun ColumnScope.Saved(r: Replay, made: File) {
+        seen.let { } // read, so this is drawn again as the render goes on (poll)
         val theme = OneConfigTheme.current
         Spacer(Modifier.weight(1f))
         Text(if (made.isDirectory) "Images saved" else "Video saved", style = OneConfigTheme.typography.bodyMedium, legacyFormatting = false)
@@ -366,6 +418,7 @@ internal object ViewerPanel {
 
     @Composable
     private fun ColumnScope.Stopped(r: Replay, why: String) {
+        seen.let { } // read, so this is drawn again as the render goes on (poll)
         val theme = OneConfigTheme.current
         Spacer(Modifier.weight(1f))
         Text(why, color = theme.error, maxLines = 4, overflow = TextOverflow.Ellipsis, legacyFormatting = false)
