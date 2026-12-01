@@ -1,6 +1,7 @@
 package dev.aurender;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiMainMenu;
 import org.polyfrost.oneconfig.api.config.v1.Config;
 import org.polyfrost.oneconfig.api.config.v1.Property;
 import org.polyfrost.oneconfig.api.config.v1.Tree;
@@ -29,12 +30,13 @@ import java.io.File;
  * goes through {@link AurenderMod#applySetting}, which applies it and saves it to the file. OneConfig's own
  * aurender.json is only a mirror, except for the keys, which the properties file never held.
  * <p>
- * The page has four tabs: Settings, Hide (the hide switches), Recordings and Replays. Each list tab is one card ({@link LibraryList}, the only
- * Kotlin in Aurender) read from the Library whenever the OneConfig menu opens; double-clicking an entry opens the
- * replay manager on it.
+ * The page has two tabs: Settings and Hide (the hide switches). The clips are in an "Aurender" group in OneConfig's
+ * left sidebar ({@link AurenderPages}): Recordings, Replays and Settings (this page again). Each list is a
+ * {@link LibraryList}, read from the Library whenever the OneConfig menu opens. A OneConfig without the sidebar page
+ * API gets the two lists as Recordings and Replays tabs on this page instead.
  */
 public final class AurenderConfig extends Config {
-    /** The page's tabs are its categories: Settings, then one per Library kind. */
+    /** The page's tabs are its categories: Settings and Hide (and, without the sidebar, one per Library kind). */
     private static final String SETTINGS = "Settings";
     private static final String RECORDING = "Recording", REPLAYS = "Replays", SOUND = "Sound", KEYS = "Keys", ADVANCED = "Advanced";
     /** The hide switches' tab: parts of the screen left out of the viewer and of videos. */
@@ -176,6 +178,10 @@ public final class AurenderConfig extends Config {
     private static AurenderConfig instance;
     private final Section recordings = new Section(Library.Kind.RECORDINGS);
     private final Section replays = new Section(Library.Kind.REPLAYS);
+    /** The lists are sidebar pages (else tabs on this page). */
+    private boolean sidebar;
+    /** Set by {@link #reopenOn} until the menu has opened, so the message it puts on the list survives the opening. */
+    private boolean reopening;
 
     public AurenderConfig() {
         super("aurender.json", "Aurender", Category.UTILITY); // no icon: OneConfig draws the name on the card
@@ -279,52 +285,86 @@ public final class AurenderConfig extends Config {
         hideMenus = AurenderMod.hideMenus;
         hideCursor = AurenderMod.hideCursor;
 
-        recordings.build(tree);
-        replays.build(tree);
+        sidebar = registerSidebar();
+        if (sidebar) {
+            recordings.list.refresh();
+            replays.list.refresh();
+        } else {
+            recordings.build(tree);
+            replays.build(tree);
+        }
         save();
+    }
+
+    /** The Aurender group in OneConfig's sidebar; false (logged) when this OneConfig can't have one. */
+    private boolean registerSidebar() {
+        try {
+            AurenderPages.register(recordings.list, replays.list, id);
+            return true;
+        } catch (Throwable t) {
+            AurenderMod.LOG.warn("OneConfig has no sidebar pages for Aurender (" + t + "); the clip lists are tabs on the Aurender mod card instead");
+            return false;
+        }
     }
 
     /** The OneConfig menu is opening: read both folders again, so a recording saved since shows up. */
     private void onScreenOpen(Object screen) {
         try {
             if (OneConfigUI.isOneConfigScreen(screen)) {
-                recordings.list.refresh();
-                replays.list.refresh();
+                for (Section s : new Section[]{recordings, replays}) {
+                    if (!reopening) {
+                        s.list.showStatus(null);
+                    }
+                    s.list.refresh();
+                }
+                reopening = false;
             }
         } catch (Throwable t) {
             AurenderMod.problem("settings page lists", t);
         }
     }
 
-    /** A double-clicked list entry: the replay manager on it (unless it vanished since the list was read). */
-    static void openManager(Library.Kind kind, File file) {
-        if (!file.isFile()) {
-            if (instance != null) {
-                (kind == Library.Kind.REPLAYS ? instance.replays : instance.recordings).list.refresh();
-            }
-            return;
-        }
-        Platform.screen().display(new ReplayManagerScreen(kind, file));
-    }
-
-    /** Opens the OneConfig menu on the Aurender page (Done in the replay manager). */
-    static void openPage() {
+    /**
+     * A replay opened from a list closed (Close replay, or a render ended): back to that list in the OneConfig menu, with
+     * the clip selected and why a render stopped early, if it did. The main menu when the menu can't open.
+     */
+    static void reopenOn(File recording) {
+        Library.Kind k = Library.kindOf(recording);
+        Library.Kind kind = k == null ? Library.Kind.RECORDINGS : k;
+        String problem = Replay.renderProblem;
+        Replay.renderProblem = null;
+        AurenderConfig self = instance;
         try {
-            OneConfigUI.open(destination());
+            if (self == null) {
+                throw new IllegalStateException("the settings page isn't built");
+            }
+            LibraryList list = self.section(kind).list;
+            list.select(recording);
+            list.showStatus(problem);
+            // the main menu underneath: closing OneConfig (or OneConfig not opening) lands there
+            Minecraft.getMinecraft().displayGuiScreen(new GuiMainMenu());
+            self.reopening = true; // cleared when the menu has opened (onScreenOpen), whenever that is
+            if (self.sidebar) {
+                AurenderPages.open(kind);
+            } else {
+                OneConfigUI.open(new OneConfigDestination.ModConfig(OneConfigPages.modConfig(self.id, kind.title)));
+            }
         } catch (Throwable t) {
-            AurenderMod.problem("open settings page", t);
-            Minecraft.getMinecraft().displayGuiScreen(null);
+            if (self != null) {
+                self.reopening = false;
+            }
+            AurenderMod.problem("back to the " + kind.folder + " list", t);
+            Minecraft.getMinecraft().displayGuiScreen(new GuiMainMenu());
         }
     }
 
-    private static OneConfigDestination destination() {
-        // the mod card's route is keyed by the config's tree id ("aurender.json")
-        return new OneConfigDestination.ModConfig(OneConfigPages.modConfig(instance != null ? instance.id : "aurender.json"));
+    private Section section(Library.Kind kind) {
+        return kind == Library.Kind.REPLAYS ? replays : recordings;
     }
 
     // ---------------------------------------------------------------------------------------------------------------
 
-    /** One list tab: the list card, then a button for the kind's videos folder. */
+    /** One list: a sidebar page, or (without the sidebar) a tab here with the list card and a videos folder button. */
     private static final class Section {
         private final Library.Kind kind;
         final LibraryList list;

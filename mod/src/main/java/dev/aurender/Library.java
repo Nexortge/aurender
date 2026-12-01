@@ -101,20 +101,31 @@ final class Library {
 
     /** The mp4 files and PNG folders this recording's renders produced. */
     static List<File> videosOf(File file) {
-        List<File> out = new ArrayList<File>();
-        String base = Pattern.quote(baseName(file));
-        File[] all = videosFor(file).listFiles();
-        if (all != null) {
-            for (File v : all) {
-                String n = v.getName();
-                boolean mp4 = v.isFile() && n.matches(base + "(-\\d+)?\\.mp4");
-                boolean png = v.isDirectory() && n.matches(base + "(-\\d+)?-frames");
-                if (mp4 || png) {
-                    out.add(v);
-                }
-            }
+        return ClipFiles.videosOf(file, videosFor(file));
+    }
+
+    /** Renames a recording or replay and everything that belongs to it (ClipFiles.rename); returns its new file. */
+    static File rename(File file, String typed) throws ClipFiles.Refused {
+        return ClipFiles.rename(file, typed, videosFor(file), logs());
+    }
+
+    /** Deletes a recording or replay and everything that belongs to it, its videos too when asked. */
+    static void delete(File file, boolean withVideos) {
+        ClipFiles.delete(file, withVideos, videosFor(file), logs());
+    }
+
+    /** 812 B, 14 KB, 1.2 MB, 3.40 GB. */
+    static String bytes(long b) {
+        if (b < 1024) {
+            return b + " B";
         }
-        return out;
+        if (b < 1024L * 1024) {
+            return String.format(Locale.ROOT, "%.0f KB", b / 1024.0);
+        }
+        if (b < 1024L * 1024 * 1024) {
+            return String.format(Locale.ROOT, "%.1f MB", b / 1048576.0);
+        }
+        return String.format(Locale.ROOT, "%.2f GB", b / 1073741824.0);
     }
 
     /** Every recording (or replay) of this kind, newest first by modification time. */
@@ -196,7 +207,7 @@ final class Library {
      * then "  ·  audio" when it has a sound file, "  ·  no audio" when it has none.
      */
     static String details(File file, Long seconds) {
-        StringBuilder b = new StringBuilder(file.getName()).append("  \u00b7  ").append(ReplayManagerScreen.bytes(file.length()));
+        StringBuilder b = new StringBuilder(file.getName()).append("  \u00b7  ").append(bytes(file.length()));
         if (seconds != null && seconds >= 0) {
             b.append("  \u00b7  ").append(length(seconds));
         }

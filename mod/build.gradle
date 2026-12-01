@@ -51,7 +51,7 @@ dependencies {
 
     // Aurender's settings page. Compile only, nothing is bundled: OneConfig is a required mod at run time,
     // and it brings the Kotlin stdlib (via fabric-language-kotlin) that the keybind API's signatures use.
-    for (String part : ['config', 'config-impl', 'ui', 'utils', 'events', 'notifications']) {
+    for (String part : ['config', 'config-impl', 'ui', 'internal', 'utils', 'events', 'notifications']) {
         compileOnly("org.polyfrost.oneconfig:${part}:${project.oneconfig_version}") { transitive = false }
     }
     compileOnly "org.jetbrains.kotlin:kotlin-stdlib:${project.kotlin_version}"

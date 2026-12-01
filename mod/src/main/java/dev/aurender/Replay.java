@@ -39,8 +39,8 @@ import java.util.UUID;
  */
 final class Replay {
     static volatile Replay active;
-    /** Set when a replay was started from the manager screen, so closing it goes back there. */
-    static boolean returnToManager;
+    /** Set when a replay was opened from a clip list, so closing it goes back there. */
+    static boolean returnToList;
 
     /** Ticks before the first recorded frame that are replayed one by one. */
     private static final int PREROLL_TICKS = 100;
@@ -299,6 +299,34 @@ final class Replay {
         start(file, false, true);
     }
 
+    /** Whether this clip is the one playing now (it can't be renamed or deleted then). */
+    static boolean isPlaying(File file) {
+        Replay r = active;
+        return r != null && r.recFile.getAbsoluteFile().equals(file.getAbsoluteFile());
+    }
+
+    /** Whether a clip can be opened now: no replay running and no world loaded. */
+    static boolean canOpen() {
+        return active == null && Minecraft.getMinecraft().theWorld == null;
+    }
+
+    /**
+     * Open from a clip list: the viewer, and closing it goes back to the list. False when it failed to start (a replay
+     * or world that got there first is not a failure: nothing happens then).
+     */
+    static boolean openFromList(File file) {
+        if (!canOpen()) {
+            return true;
+        }
+        returnToList = true;
+        startPreview(file);
+        if (active == null) {
+            returnToList = false;
+            return false;
+        }
+        return true;
+    }
+
     /** Re-renders the frames LiveCapture saved, one unblended subframe each, and reports how far they are from the live ones. */
     static void startDiff(File file) {
         start(file, true, false);
@@ -315,7 +343,7 @@ final class Replay {
 
     /** How the last replay ended ("finished", "error", "closed", ...): read by RenderJob. */
     static volatile String lastFinish;
-    /** Why the last render stopped early, for the player (the replay manager shows it), else null. */
+    /** Why the last render stopped early, for the player (the clip list shows it), else null. */
     static volatile String renderProblem;
     /** The ffmpeg output arguments were refused: the one message the player gets for it. */
     static final String REFUSED = "The render stopped: ffmpeg refused the encoder arguments";
@@ -2441,9 +2469,9 @@ final class Replay {
             channel.close();
         }
         mc.loadWorld(null);
-        if (returnToManager) {
-            returnToManager = false;
-            ReplayManagerScreen.reopenOn(recFile);
+        if (returnToList) {
+            returnToList = false;
+            AurenderConfig.reopenOn(recFile);
         } else {
             mc.displayGuiScreen(new GuiMainMenu());
         }

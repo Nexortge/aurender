@@ -9,7 +9,7 @@ import java.util.Locale;
 
 /**
  * The part of a recording to render, in seconds from the recording start. Saved next to the recording
- * (name.aur.range) so a render started from the manager uses the same selection as the viewer.
+ * (name.aur.range) so the selection is still there the next time the clip is opened.
  */
 final class RenderRange {
     /** Negative means no selection: the whole recording is rendered. */

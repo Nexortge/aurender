@@ -15,6 +15,7 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.util.Properties;
+import java.util.concurrent.ConcurrentLinkedQueue;
 
 /** Fabric/Ornithe entrypoint and guarded bridge used by the mixin platform hooks. */
 public final class AurenderMod implements ClientModInitializer {
@@ -82,6 +83,16 @@ public final class AurenderMod implements ClientModInitializer {
 
     private static final java.util.Map<String, Integer> PROBLEMS = new java.util.HashMap<String, Integer>();
     private static boolean effectRendererWarned;
+    /** Work for the end of the next client tick (see {@link #nextTick}). */
+    private static final ConcurrentLinkedQueue<Runnable> NEXT_TICK = new ConcurrentLinkedQueue<Runnable>();
+
+    /**
+     * Runs {@code r} at the end of the next client tick, outside any screen's input handling: for actions that swap the
+     * screen or load a world from a OneConfig click (Compose would otherwise still be dispatching on the old screen).
+     */
+    static void nextTick(Runnable r) {
+        NEXT_TICK.add(r);
+    }
 
     @Override
     public void onInitializeClient() {
@@ -212,6 +223,13 @@ public final class AurenderMod implements ClientModInitializer {
             }
             RenderJob.tick();
             RenderServer.tick();
+            for (Runnable r; (r = NEXT_TICK.poll()) != null; ) {
+                try {
+                    r.run();
+                } catch (Throwable t) {
+                    problem("next tick", t);
+                }
+            }
             Minecraft mc = Minecraft.getMinecraft();
             if (mc.effectRenderer != null && !(mc.effectRenderer instanceof DeterministicEffectRenderer)) {
                 if (mc.effectRenderer.getClass() == EffectRenderer.class) {
