@@ -10,6 +10,7 @@ import org.polyfrost.oneconfig.api.ui.v1.page.OneConfigPage
 import org.polyfrost.oneconfig.api.ui.v1.page.OneConfigPages
 import org.polyfrost.oneconfig.api.ui.v1.page.PageGroup
 import org.polyfrost.oneconfig.api.ui.v1.page.PageText
+import org.polyfrost.oneconfig.api.ui.v1.theme.OneConfigTheme
 import org.polyfrost.oneconfig.internal.ui.screens.ModConfig
 
 /**
@@ -22,6 +23,10 @@ internal object AurenderPages {
     /** Between PolyPlus's OneClient group (150) and Personalization (200). */
     private const val ORDER = 160
 
+    /** Aurender's own icon for Recordings, with a pixel version for the pixel themes (OneConfig's own icons have one). */
+    private const val CAMERA = "assets/aurender/ico/camera.svg"
+    private const val CAMERA_PIXEL = "assets/aurender/ico/minecraft/camera.svg"
+
     private val pages = HashMap<Library.Kind, OneConfigPage>()
 
     /** Adds the group. Throws (NoClassDefFoundError and the like) when OneConfig has no page API. */
@@ -30,13 +35,14 @@ internal object AurenderPages {
         val group = PageGroup.create("aurender:aurender", PageText.literal("Aurender"), ORDER)
         // every page is made before any is registered: a OneConfig that lacks part of the API registers nothing
         val lists = listOf(
-            ListPage(Library.Kind.RECORDINGS, recordings, "folder", 0, group),
+            ListPage(Library.Kind.RECORDINGS, recordings, CAMERA, 0, group),
             ListPage(Library.Kind.REPLAYS, replays, "lightning-01", 1, group),
         )
         val settings = if (modConfigScreenThere()) SettingsPage(configId, group) else null
         if (settings == null) {
             AurenderMod.LOG.warn("OneConfig's settings screen isn't where Aurender looks for it; the sidebar has no Settings entry (the mod card has the settings)")
         }
+        OneConfigTheme.registerPixelIcon(CAMERA, CAMERA_PIXEL)
         for (page in lists) {
             OneConfigPages.registerIfAbsent(page)
             pages[page.kind] = page
