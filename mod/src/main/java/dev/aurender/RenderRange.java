@@ -54,7 +54,8 @@ final class RenderRange {
         try {
             FileWriter w = new FileWriter(f);
             try {
-                w.write(String.format(Locale.ROOT, "%.3f %.3f%n", start, end));
+                // whole ns: at high output fps a frame is about a millisecond, so ms would move a frame-exact trim
+                w.write(String.format(Locale.ROOT, "%.9f %.9f%n", start, end));
             } finally {
                 w.close();
             }

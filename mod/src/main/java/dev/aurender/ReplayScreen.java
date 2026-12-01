@@ -306,7 +306,7 @@ final class ReplayScreen extends GuiScreen {
             }
             return;
         }
-        long step = isShiftKeyDown() ? 1_000_000_000L : 5_000_000_000L;
+        long step = isShiftKeyDown() ? 5_000_000_000L : 1_000_000_000L;
         if (keyCode == Keyboard.KEY_ESCAPE) {
             mc.displayGuiScreen(new ReplayMenuScreen());
         } else if (keyCode == AurenderMod.clientMenuKey) {
@@ -318,7 +318,12 @@ final class ReplayScreen extends GuiScreen {
         } else if (keyCode == Keyboard.KEY_I) {
             r.setRange(r.posNs(), r.rangeActive() ? Math.max(r.outNs(), r.posNs() + 200_000_000L) : r.totalNs());
         } else if (keyCode == Keyboard.KEY_O) {
-            r.setRange(r.rangeActive() ? Math.min(r.inNs(), r.posNs() - 200_000_000L) : 0, r.posNs());
+            long out = r.outPointHere();
+            r.setRange(r.rangeActive() ? Math.min(r.inNs(), out - 200_000_000L) : 0, out);
+        } else if (keyCode == Keyboard.KEY_COMMA || typedChar == ',') {
+            r.stepFrame(-1);
+        } else if (keyCode == Keyboard.KEY_PERIOD || typedChar == '.') {
+            r.stepFrame(1);
         } else if (keyCode == Keyboard.KEY_X) {
             r.clearRange();
         } else if (keyCode == Keyboard.KEY_L) {

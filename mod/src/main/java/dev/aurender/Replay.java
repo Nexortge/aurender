@@ -1061,9 +1061,10 @@ final class Replay {
             finish(stopWhy);
             return;
         }
-        double tEnd = rangeStartT + (frameIndex + 1) * frameDur;
+        FrameGrid grid = renderGrid();
+        long tEnd = grid.start(frameIndex + 1);
         boolean capped = AurenderMod.maxSeconds > 0 && frameIndex * frameDur >= AurenderMod.maxSeconds * 1e9;
-        if (tEnd > rangeEndT || capped) {
+        if (!grid.fits(frameIndex, rangeEndT) || capped) {
             finish("finished");
             return;
         }
@@ -1092,7 +1093,7 @@ final class Replay {
         nsWrite = 0;
         if (acc == null) {
             // raw output: one untouched frame per 1/fps of recorded time, to be blended (or not) by other software
-            renderSubframe((long) (tEnd - frameDur));
+            renderSubframe(grid.start(frameIndex));
         } else {
             blendFrame(dry);
             // restoring the buffer bindings raises a harmless INVALID_OPERATION on setups where the game draws straight
@@ -1273,8 +1274,8 @@ final class Replay {
 
     private void applyRange() {
         if (range.isSet()) {
-            rangeStartT = rec.startTime() + (long) (range.start * 1e9);
-            rangeEndT = Math.min(rec.endTime(), rec.startTime() + (long) (range.end * 1e9));
+            rangeStartT = rec.startTime() + Math.round(range.start * 1e9);
+            rangeEndT = Math.min(rec.endTime(), rec.startTime() + Math.round(range.end * 1e9));
             if (rangeEndT <= rangeStartT) {
                 rangeStartT = rec.startTime();
                 rangeEndT = rec.endTime();
@@ -1342,6 +1343,33 @@ final class Replay {
             pendingSeekT = t;
             restart(true);
         }
+    }
+
+    /** The render's frames: from the in point, each covering frameDur of recorded time (more or less for a speed job). */
+    private FrameGrid renderGrid() {
+        return new FrameGrid(rangeStartT, outFps, Math.round(frameDur * outFps));
+    }
+
+    /** Frame steps and out points follow the render's frame grid (ns from the start, from the in point if there is one). */
+    private FrameGrid viewerGrid() {
+        return new FrameGrid(range.isSet() ? inNs() : 0, AurenderMod.outputFps);
+    }
+
+    /** Pauses and moves one output frame back (-1) or forward (1), onto the frames the render will make. */
+    void stepFrame(int dir) {
+        paused = true;
+        long pos = posNs();
+        long to = dir < 0 ? viewerGrid().prev(pos) : viewerGrid().next(pos);
+        if (Math.max(0, to) < pos) {
+            // going back re-joins the world, which starts playing again: stay on the stepped frame
+            pendingPaused = true;
+        }
+        seekRel(to);
+    }
+
+    /** An out point that makes the frame on screen the last frame of the render (the end of that frame). */
+    long outPointHere() {
+        return viewerGrid().next(posNs());
     }
 
     private static final long MIN_RANGE_NS = 200_000_000L;
