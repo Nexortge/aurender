@@ -919,7 +919,7 @@ final class Replay {
         menuReleased = false;
         if (menuDrove) {
             // the world kept ticking while the client had control: go back to where the viewer was
-            pendingPaused = menuWasPaused;
+            paused = menuWasPaused; // the seek back keeps it through the re-join
             seekRel(menuSavedPos);
         } else if (menuWasPaused) {
             paused = true;
@@ -1341,6 +1341,8 @@ final class Replay {
             tCur = t;
         } else {
             pendingSeekT = t;
+            // re-joining starts the clip playing again: a paused viewer stays paused on the new spot
+            pendingPaused = paused;
             restart(true);
         }
     }
@@ -1359,12 +1361,7 @@ final class Replay {
     void stepFrame(int dir) {
         paused = true;
         long pos = posNs();
-        long to = dir < 0 ? viewerGrid().prev(pos) : viewerGrid().next(pos);
-        if (Math.max(0, to) < pos) {
-            // going back re-joins the world, which starts playing again: stay on the stepped frame
-            pendingPaused = true;
-        }
-        seekRel(to);
+        seekRel(dir < 0 ? viewerGrid().prev(pos) : viewerGrid().next(pos));
     }
 
     /** An out point that makes the frame on screen the last frame of the render (the end of that frame). */
