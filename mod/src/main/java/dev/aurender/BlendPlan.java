@@ -53,20 +53,10 @@ final class BlendPlan {
         return "equal";
     }
 
-    /** The name shown in the menu: "Gaussian sym". */
+    /** The name shown in the render panel: "Gaussian sym". */
     static String label(String name) {
         String s = normalizeName(name).replace('_', ' ');
         return Character.toUpperCase(s.charAt(0)) + s.substring(1);
-    }
-
-    static String nextWeighting(String name) {
-        String s = normalizeName(name);
-        for (int i = 0; i < WEIGHTINGS.length; i++) {
-            if (WEIGHTINGS[i].equals(s)) {
-                return WEIGHTINGS[(i + 1) % WEIGHTINGS.length];
-            }
-        }
-        return WEIGHTINGS[0];
     }
 
     /** The intensity the grid really gives (n / perFrame), close to the one asked for. */

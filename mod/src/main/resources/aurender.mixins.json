@@ -34,7 +34,8 @@
     "GuiSlotAccessor",
     "GuiOptionSliderAccessor",
     "GuiNewChatAccessor",
-    "ChatCompactClockMixin"
+    "ChatCompactClockMixin",
+    "ViewerFrameMixin"
   ],
   "injectors": {
     "defaultRequire": 1

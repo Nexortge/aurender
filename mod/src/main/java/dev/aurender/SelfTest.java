@@ -20,9 +20,8 @@ final class SelfTest {
     private static final boolean PVP = Boolean.getBoolean("aurender.pvp");
     private static final String VIEWREC = System.getProperty("aurender.viewrec");
     private static final String RENDERREC = System.getProperty("aurender.renderrec");
-    private static final boolean VIEWMENU = Boolean.getBoolean("aurender.viewmenu");
-    /** -Daurender.menushots=true: the viewer menu at each GUI scale, a screenshot each, layout lines, then quit. */
-    private static final boolean MENUSHOTS = Boolean.getBoolean("aurender.menushots");
+    /** -Daurender.panelshots=true: the viewer with its render panel and without (Tab), a screenshot each, the layout, then quit. */
+    private static final boolean PANELSHOTS = Boolean.getBoolean("aurender.panelshots");
     private static final boolean NOSTART = Boolean.getBoolean("aurender.nostart");
     /** Developer check: in the test world take an in-game screenshot (with the client's own crosshair), then quit. */
     private static final boolean SHOT = Boolean.getBoolean("aurender.shot");
@@ -260,6 +259,9 @@ final class SelfTest {
                     AurenderMod.maxSeconds = Integer.getInteger("aurender.viewer.seconds", 0);
                     Replay.active.startRender();
                 }
+                if (VIEWER && Replay.active != null && backFromRender(Replay.active)) {
+                    Replay.abort(); // the render from the viewer is done and the viewer is back: on to the checks
+                }
                 if (Replay.active == null && timer > 20 && script != null && LiveLook.oldBehaviour) {
                     beforeDiff = Replay.lastDiff;
                     LiveLook.oldBehaviour = false;
@@ -381,6 +383,15 @@ final class SelfTest {
 
 
 
+    /** A render from the viewer has ended and the viewer is back (logged once). */
+    private boolean backFromRender(Replay r) {
+        if (!r.isPreview() || r.renderedTo() == null && r.renderStopped() == null) {
+            return false;
+        }
+        AurenderMod.LOG.info("[selftest] back in the viewer after the render: made=" + r.renderedTo() + " stopped=" + r.renderStopped());
+        return true;
+    }
+
     private long viewStart;
     private boolean pressedEsc, loggedAfter, finishedView;
     private boolean viewRendered;
@@ -388,7 +399,7 @@ final class SelfTest {
     /** Viewer check on wall-clock time, since no client ticks run while the viewer is paused or a menu is open. */
     private void viewerCheck() {
         // -Daurender.viewrender=<s>: after that many seconds in the viewer, press Render there (the render rejoins the world,
-        // unlike a render started from the main menu); the game quits once the render is over
+        // unlike a render started from the main menu); the game quits once the render is over and the viewer is back
         if (VIEWREC != null && stage == Stage.VIEWING && Integer.getInteger("aurender.viewrender") != null) {
             if (viewStart == 0) {
                 viewStart = System.nanoTime();
@@ -398,7 +409,8 @@ final class SelfTest {
                 viewRendered = true;
                 AurenderMod.LOG.info("[selftest] pressing Render in the viewer");
                 r.startRender();
-            } else if (viewRendered && r == null) {
+            } else if (viewRendered && (r == null || backFromRender(r))) {
+                Replay.abort();
                 mc.shutdown();
             }
             return;
@@ -411,24 +423,21 @@ final class SelfTest {
             viewStart = System.nanoTime();
         }
         double sec = (System.nanoTime() - viewStart) / 1e9;
-        if (MENUSHOTS) {
-            menuShots(sec);
-            return;
-        }
-        if (VIEWMENU) {
-            fpsBoxCheck(sec);
+        if (PANELSHOTS) {
+            panelShots(sec);
             return;
         }
         Replay r = Replay.active;
         if (sec > 6 && !pressedEsc && mc.currentScreen != null) {
             pressedEsc = true;
             AurenderMod.LOG.info("[view] before Esc: screen=" + mc.currentScreen.getClass().getName() + " pumps=" + (r == null ? -1 : r.inputPumps));
-            mc.displayGuiScreen(new ReplayMenuScreen()); // what Esc does in the viewer
+            ViewerPanel.openMenu(); // what Esc does in the viewer
         }
         if (sec > 9 && pressedEsc && !loggedAfter) {
             loggedAfter = true;
             AurenderMod.LOG.info("[view] 3 s after Esc: screen=" + (mc.currentScreen == null ? "none" : mc.currentScreen.getClass().getName())
-                    + " pumps=" + (r == null ? -1 : r.inputPumps) + " (grows every frame while the menu is open)");
+                    + " menu open=" + ViewerPanel.menuOpen() + " pumps=" + (r == null ? -1 : r.inputPumps) + " (grows every frame while the menu is open)");
+            ViewerPanel.closeMenu();
         }
         if (sec > 11) {
             finishedView = true;
@@ -437,133 +446,115 @@ final class SelfTest {
         }
     }
 
-    private boolean boxOpened;
+    private int panelStep;
 
-    /** Viewer menu check (-Daurender.viewmenu): types into the custom video fps box the way a player would and logs each result. */
-    private void fpsBoxCheck(double sec) {
-        if (sec < 6) {
+    /**
+     * Viewer pictures (-Daurender.panelshots): screenshots/aurender-viewer-*.png of the panel, the picture without it
+     * (Tab), the Esc menu, a short render from the panel (10 s of video at most) while it runs and once the viewer is back, with
+     * the layout and the outcome in the log; then quit.
+     */
+    private void panelShots(double sec) {
+        java.io.File dir = new java.io.File(mc.mcDataDir, "screenshots");
+        Replay r = Replay.active;
+        if (r == null) {
+            AurenderMod.LOG.info("[panelshot] the replay closed at step " + panelStep);
+            finishedView = true;
+            mc.shutdown();
             return;
         }
-        if (!boxOpened) {
-            boxOpened = true;
-            mc.displayGuiScreen(new ReplayMenuScreen());
-            return;
-        }
-        finishedView = true;
-        if (!(mc.currentScreen instanceof ReplayMenuScreen)) {
-            AurenderMod.LOG.info("[fpsbox] FAIL: the viewer menu did not open (" + mc.currentScreen + ")");
-        } else {
-            ReplayMenuScreen s = (ReplayMenuScreen) mc.currentScreen;
-            int fx = s.fpsBoxPoint()[0], fy = s.fpsBoxPoint()[1];
-            AurenderMod.LOG.info("[fpsbox] start: fps=" + AurenderMod.outputFps + " box='" + s.fpsText() + "'");
-            s.mouseClicked(fx, fy, 0);
-            boxType(s, "####144!");
-            AurenderMod.LOG.info("[fpsbox] typed 144 + Enter: fps=" + AurenderMod.outputFps + " box='" + s.fpsText() + "'");
-            s.mouseClicked(fx, fy, 0);
-            boxType(s, "###25000ab");
-            AurenderMod.LOG.info("[fpsbox] while typing 25000ab: fps=" + AurenderMod.outputFps + " box='" + s.fpsText() + "'");
-            s.mouseClicked(5, 5, 0);
-            AurenderMod.LOG.info("[fpsbox] clicked away: fps=" + AurenderMod.outputFps + " box='" + s.fpsText() + "'");
-            s.mouseClicked(fx, fy, 0);
-            boxType(s, "###75!");
-            AurenderMod.LOG.info("[fpsbox] typed 75 + Enter: fps=" + AurenderMod.outputFps + " box='" + s.fpsText() + "'");
-            s.mouseClicked(fx, fy, 0);
-            boxType(s, "###333");
-            s.mouseClicked(s.fpsPresetPoint()[0], s.fpsPresetPoint()[1], 0);
-            AurenderMod.LOG.info("[fpsbox] typed 333 then clicked the preset button: fps=" + AurenderMod.outputFps + " box='" + s.fpsText() + "'");
-            s.mouseClicked(fx, fy, 0);
-            boxType(s, "#####5000!");
-            AurenderMod.LOG.info("[fpsbox] typed 5000 + Enter: fps=" + AurenderMod.outputFps);
-            Replay rp = Replay.active;
-            String[] big = rp == null ? null : ReplayMenuScreen.bigRender(rp, 1920, 1080);
-            AurenderMod.LOG.info("[fpsbox] large-render check at 1920x1080: " + (big == null ? "none" : String.join(" | ", big)));
-            s.mouseClicked(fx, fy, 0);
-            boxType(s, "#####1000000!");
-            AurenderMod.LOG.info("[fpsbox] typed 1000000 + Enter: fps=" + AurenderMod.outputFps + " box='" + s.fpsText() + "'");
-            String[] huge = rp == null ? null : ReplayMenuScreen.bigRender(rp, 1920, 1080);
-            AurenderMod.LOG.info("[fpsbox] large-render check at 1,000,000 fps: " + (huge == null ? "none" : String.join(" | ", huge)));
-        }
-        Replay.abort();
-        mc.shutdown();
-    }
-
-    /** GUI scales the menu pictures are taken at (0 = Auto). */
-    private static final int[] SHOT_SCALES = {0, 1, 2, 3, 4};
-    private int shotStep = -1, shotFrames, savedGuiScale;
-
-    /** Menu pictures (-Daurender.menushots): one per GUI scale, saved as screenshots/aurender-menu-scale<N>.png. */
-    private void menuShots(double sec) {
-        if (sec < 6) {
-            return;
-        }
-        if (shotStep < 0) {
-            savedGuiScale = mc.gameSettings.guiScale;
-            shotStep = 0;
-            openMenuAt(SHOT_SCALES[0]);
-            return;
-        }
-        if (++shotFrames < 4) {
-            return;
-        }
-        int scale = SHOT_SCALES[shotStep];
-        if (mc.currentScreen instanceof ReplayMenuScreen) {
-            ReplayMenuScreen s = (ReplayMenuScreen) mc.currentScreen;
-            AurenderMod.LOG.info("[menushot] scale " + (scale == 0 ? "auto" : scale) + ": " + s.layoutReport());
-            try {
-                net.minecraft.util.ScreenShotHelper.saveScreenshot(mc.mcDataDir, "aurender-menu-scale" + scale + ".png", mc.displayWidth, mc.displayHeight, mc.getFramebuffer());
-            } catch (Throwable t) {
-                AurenderMod.LOG.error("[menushot] screenshot failed", t);
-            }
-            if (scale == 0) {
-                // the new buttons respond: two clicks on Intensity, three on Weighting, then the hints over them
-                double i0 = AurenderMod.shutter;
-                String w0 = AurenderMod.weighting;
-                s.mouseClicked(s.intensityPoint()[0], s.intensityPoint()[1], 0);
-                String i1 = ReplayMenuScreen.intensityText(AurenderMod.shutter);
-                s.mouseClicked(s.intensityPoint()[0], s.intensityPoint()[1], 0);
-                String i2 = ReplayMenuScreen.intensityText(AurenderMod.shutter);
-                StringBuilder w = new StringBuilder();
-                for (int k = 0; k < 3; k++) {
-                    s.mouseClicked(s.weightPoint()[0], s.weightPoint()[1], 0);
-                    w.append(k == 0 ? "" : " -> ").append(AurenderMod.weighting);
+        switch (panelStep) {
+            case 0:
+                if (sec > 8) {
+                    panelStep++;
+                    logPanelLayout("with panel");
+                    ViewerFrame.shoot(new java.io.File(dir, "aurender-viewer-panel.png"));
                 }
-                AurenderMod.LOG.info("[menushot] intensity " + ReplayMenuScreen.intensityText(i0) + " -> " + i1 + " -> " + i2 + "; weighting " + w0 + " -> " + w);
-                AurenderMod.LOG.info("[menushot] hint over Intensity: " + s.hintAt(s.intensityPoint()[0], s.intensityPoint()[1]));
-                AurenderMod.LOG.info("[menushot] hint over Weighting: " + s.hintAt(s.weightPoint()[0], s.weightPoint()[1]));
-                AurenderMod.shutter = i0;
-                AurenderMod.weighting = w0;
-            }
-        } else {
-            AurenderMod.LOG.info("[menushot] FAIL: the viewer menu is not open at scale " + scale + " (" + mc.currentScreen + ")");
+                break;
+            case 1:
+                if (sec > 9) {
+                    panelStep++;
+                    ViewerPanel.toggle();
+                }
+                break;
+            case 2:
+                if (sec > 11) {
+                    panelStep++;
+                    logPanelLayout("panel hidden");
+                    ViewerFrame.shoot(new java.io.File(dir, "aurender-viewer-nopanel.png"));
+                }
+                break;
+            case 3:
+                if (sec > 12) {
+                    panelStep++;
+                    ViewerPanel.toggle();
+                    ViewerPanel.openMenu();
+                }
+                break;
+            case 4:
+                if (sec > 13.5) {
+                    panelStep++;
+                    AurenderMod.LOG.info("[panelshot] Esc menu open=" + ViewerPanel.menuOpen() + ", screen=" + screenName());
+                    ViewerFrame.shoot(new java.io.File(dir, "aurender-viewer-menu.png"));
+                }
+                break;
+            case 5:
+                if (sec > 14.5) {
+                    panelStep++;
+                    ViewerPanel.closeMenu();
+                    AurenderMod.maxSeconds = 10;
+                    viewPosBefore = r.posNs();
+                    AurenderMod.LOG.info("[panelshot] pressing Render at " + viewPosBefore / 1e9 + " s (10 s of video at most)");
+                    r.startRender();
+                }
+                break;
+            case 6:
+                if (r.isPreview() && (r.renderedTo() != null || r.renderStopped() != null)) {
+                    panelStep++; // done before a progress picture could be taken
+                    AurenderMod.LOG.info("[panelshot] the render ended before it reached 20 %");
+                } else if (r.rendering() && r.jobProgress() > 0.2) {
+                    panelStep++;
+                    AurenderMod.LOG.info("[panelshot] rendering: " + Math.round(r.jobProgress() * 100) + " %, " + r.renderSecondsLeft() + " s left, framing=" + ViewerFrame.framing());
+                    ViewerFrame.shoot(new java.io.File(dir, "aurender-viewer-rendering.png"));
+                }
+                break;
+            case 7:
+                if (r.isPreview() && (r.renderedTo() != null || r.renderStopped() != null)) {
+                    panelStep++;
+                    panelBackAt = sec;
+                }
+                break;
+            case 8:
+                if (sec > panelBackAt + 4) {
+                    panelStep++;
+                    java.io.File made = r.renderedTo();
+                    AurenderMod.LOG.info("[panelshot] back in the viewer at " + r.posNs() / 1e9 + " s (was " + viewPosBefore / 1e9 + " s), paused="
+                            + r.isPaused() + ", made=" + made + (made != null && made.isFile() ? " (" + made.length() + " bytes)" : "")
+                            + ", stopped=" + r.renderStopped());
+                    ViewerFrame.shoot(new java.io.File(dir, "aurender-viewer-saved.png"));
+                }
+                break;
+            case 9:
+                if (sec > panelBackAt + 5) {
+                    panelStep++;
+                    finishedView = true;
+                    Replay.abort();
+                    mc.shutdown();
+                }
+                break;
+            default:
+                break;
         }
-        shotStep++;
-        if (shotStep < SHOT_SCALES.length) {
-            openMenuAt(SHOT_SCALES[shotStep]);
-            return;
-        }
-        mc.gameSettings.guiScale = savedGuiScale;
-        finishedView = true;
-        Replay.abort();
-        mc.shutdown();
     }
 
-    private void openMenuAt(int scale) {
-        mc.gameSettings.guiScale = scale;
-        shotFrames = 0;
-        mc.displayGuiScreen(new ReplayMenuScreen());
-    }
+    private long viewPosBefore;
+    private double panelBackAt;
 
-    /** \b is Backspace, \n is Enter, anything else is typed as a character. */
-    private static void boxType(ReplayMenuScreen s, String keys) {
-        for (char c : keys.toCharArray()) {
-            if (c == '#') {
-                s.keyTyped((char) 8, org.lwjgl.input.Keyboard.KEY_BACK);
-            } else if (c == '!') {
-                s.keyTyped((char) 13, org.lwjgl.input.Keyboard.KEY_RETURN);
-            } else {
-                s.keyTyped(c, 0);
-            }
-        }
+    private void logPanelLayout(String what) {
+        int[] p = ViewerFrame.pictureRect();
+        AurenderMod.LOG.info("[panelshot] " + what + ": window " + org.lwjgl.opengl.Display.getWidth() + "x" + org.lwjgl.opengl.Display.getHeight()
+                + ", game drawn at " + mc.displayWidth + "x" + mc.displayHeight + " (GUI scale " + new net.minecraft.client.gui.ScaledResolution(mc).getScaleFactor()
+                + "), picture at " + p[0] + "," + p[1] + " size " + p[2] + "x" + p[3] + ", framing=" + ViewerFrame.framing()
+                + ", screen=" + screenName());
     }
 
     /** Called at the start of every rendered frame (the Forge version's render-tick START phase). */

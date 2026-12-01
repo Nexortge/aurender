@@ -682,6 +682,10 @@ public final class AurenderMod implements ClientModInitializer {
                 setHide(key, bool(given, key, hide(key)));
                 applied = Boolean.toString(hide(key));
                 break;
+            case "useRecordedSettings":
+                useRecordedSettings = bool(given, key, useRecordedSettings);
+                applied = Boolean.toString(useRecordedSettings);
+                break;
             default:
                 throw new IllegalArgumentException("not a settings page setting: " + key);
         }

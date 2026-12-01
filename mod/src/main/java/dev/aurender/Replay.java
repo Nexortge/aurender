@@ -49,7 +49,7 @@ final class Replay {
 
     private final Minecraft mc = Minecraft.getMinecraft();
     private final Recording rec;
-    private final File outFile;
+    private File outFile;
     private int outFps, subframes;
     private double shutter;
     /** Blended renders: which subframes each frame averages and their weights (weighting and intensity). */
@@ -69,7 +69,7 @@ final class Replay {
     private NetworkManager net;
     private NetHandlerPlayClient handler;
     private Timer savedTimer;
-    private ReplayScreen screen;
+    private ViewerScreen screen;
     private ChunkWait chunks;
 
     // render log (render mode only)
@@ -492,7 +492,9 @@ final class Replay {
         int cut = Math.max(rec.joinTick, firstTick - PREROLL_TICKS);
         ticksRun = cut;
         ReplayClock.start(Minecraft.getSystemTime(), startRef, Thread.currentThread());
-        screen = new ReplayScreen();
+        if (screen == null) {
+            screen = new ViewerScreen(); // one per replay: a seek back re-joins, the panel and timeline stay as they were
+        }
         mc.displayGuiScreen(screen);
         // the world as it was: login, chunks, spawns
         processPacketsByTick(cut);
@@ -1203,6 +1205,9 @@ final class Replay {
         if (dry) {
             return;
         }
+        if (frameIndex == 0) {
+            renderFirstFrameNs = System.nanoTime();
+        }
         frameIndex++;
         if (frameIndex % 60 == 0) {
             double done = (frameIndex * frameDur) / (rangeEndT - rangeStartT) * 100;
@@ -1276,7 +1281,7 @@ final class Replay {
         connect();
     }
 
-    // ---- viewer controls, called from ReplayScreen / ReplayMenuScreen ----
+    // ---- viewer controls, called from ViewerScreen and the render panel ----
 
     private static final boolean CROSSHAIR_DIAG = Boolean.getBoolean("aurender.crosshairdiag");
 
@@ -1436,15 +1441,122 @@ final class Replay {
         restart(true);
     }
 
-    /** Renders the whole recording to an mp4 with the current settings and the output fps / subframes from the menu. */
+    /**
+     * Renders the selection (or the whole recording) with the current export settings. From the viewer, the viewer
+     * comes back afterwards at the same spot, paused, with the outcome in the panel (renderOutcome).
+     */
     void startRender() {
+        renderFromViewer = preview && running;
+        if (renderFromViewer) {
+            viewerT = tCur;
+            viewerPaused = paused;
+            // every render from the viewer is a video of its own
+            outFile = freeOutput(Library.videosFor(recFile), recFile.getName().replaceAll("\\.aur$", ""));
+        }
+        renderedTo = null;
+        renderStopped = null;
+        renderSerial++;
         readRenderSettings();
         uncap();
         restart(false);
     }
 
-    ReplayScreen screen() {
+    /** A render started from the viewer goes back to the viewer afterwards, at the spot and pause state it was started from. */
+    private boolean renderFromViewer;
+    private double viewerT;
+    private boolean viewerPaused;
+    /** Counts renders, so a render's watchdog stops with its render. */
+    private volatile int renderSerial;
+    /** When the current render's first frame was written (ns), for the time left; 0 before. */
+    private long renderFirstFrameNs;
+    /** The last render from the viewer: the video (or PNG folder) it made, or why it stopped; both null when there is nothing to show. */
+    private volatile File renderedTo;
+    private volatile String renderStopped;
+
+    /** Stops the render at the next frame (or now, while it is still starting); a render from the viewer goes back to it. */
+    void cancelRender() {
+        if (preview || finished) {
+            return;
+        }
+        if (running) {
+            stopWhy = "cancelled";
+        } else {
+            finish("cancelled");
+        }
+    }
+
+    boolean rendering() {
+        return !preview && !diffMode && !finished;
+    }
+
+    /** Seconds of render left, from the speed so far; -1 while unknown. */
+    double renderSecondsLeft() {
+        double p = jobProgress();
+        if (renderFirstFrameNs == 0 || p < 0.01) {
+            return -1;
+        }
+        double spent = (System.nanoTime() - renderFirstFrameNs) / 1e9;
+        return spent * (1 - p) / p;
+    }
+
+    /** What the last render from the viewer made (video file or PNG folder), or null. */
+    File renderedTo() {
+        return renderedTo;
+    }
+
+    /** Why the last render from the viewer stopped early ("cancelled" or the problem), or null. */
+    String renderStopped() {
+        return renderStopped;
+    }
+
+    /**
+     * The panel's "use recorded settings" switch, while the replay runs: on, the settings the recording had at this
+     * moment apply (and change with it, see renderSubframe); off, the player's own come back.
+     */
+    void useRecordedSettings(boolean on) {
+        if (diffMode || on == overrodeSettings) {
+            return;
+        }
+        overrodeSettings = on;
+        if (on) {
+            playerSettings = GameOptions.capture(mc, false);
+            appliedSettings = rec.settings.at((long) Math.max(rec.startTime(), shownT));
+            GameOptions.apply(mc, appliedSettings);
+        } else if (playerSettings != null) {
+            GameOptions.apply(mc, playerSettings);
+            playerSettings = null;
+            appliedSettings = null;
+        }
+    }
+
+    /** The game's own option screens (video, packs, shaders), from the viewer's Esc menu; Done comes back to the viewer. */
+    void openOptions() {
+        mc.displayGuiScreen(new net.minecraft.client.gui.GuiOptions(screen, mc.gameSettings));
+    }
+
+    /** The panel's Back: the outcome of the last render is no longer shown. */
+    void clearRenderOutcome() {
+        renderedTo = null;
+        renderStopped = null;
+    }
+
+    ViewerScreen screen() {
         return screen;
+    }
+
+    /**
+     * The picture is drawn beside the render panel (ViewerFrame): while the viewer, or a render started from it, shows
+     * its own screen. Not for render jobs (no viewer), the diff test, or while the client's own menu has the screen.
+     */
+    boolean framed() {
+        return !finished && !diffMode && !RenderJob.active() && !menuReleased && mc.currentScreen == screen;
+    }
+
+    private boolean ownDraw;
+
+    /** True while the replay draws a frame itself (renderSubframe), as opposed to the game's own drawing. */
+    boolean drawingOwnFrame() {
+        return ownDraw;
     }
 
     /**
@@ -1657,6 +1769,7 @@ final class Replay {
      */
     private void startWatchdog() {
         final FileLog log = rlog;
+        final int serial = renderSerial;
         if (log == null) {
             return;
         }
@@ -1666,7 +1779,7 @@ final class Replay {
                 long seen = -1;
                 long since = System.nanoTime();
                 int dumps = 0;
-                while (Replay.active == Replay.this && dumps < 3) {
+                while (Replay.active == Replay.this && renderSerial == serial && !preview && dumps < 3) {
                     try {
                         Thread.sleep(1000);
                     } catch (InterruptedException e) {
@@ -2002,8 +2115,10 @@ final class Replay {
             kicked.lastTickPosY += 24;
         }
         try {
+            ownDraw = true;
             mc.entityRenderer.updateCameraAndRender(partial, System.nanoTime());
         } finally {
+            ownDraw = false;
             if (kicked != null) {
                 kicked.posY -= 24;
                 kicked.prevPosY -= 24;
@@ -2376,7 +2491,11 @@ final class Replay {
         }
     }
 
-    private void finish(String why) {
+    /**
+     * The render's own ending: its video is closed (and gets its sound), the blending, render target, frame limit and
+     * render size go back. Nothing happens for the viewer or the diff test.
+     */
+    private void endRender(String why) {
         if (blurDt > 0) {
             setBlurClock(0);
             blurDt = 0;
@@ -2386,19 +2505,6 @@ final class Replay {
             setLukaMotionBlur(true);
             AurenderMod.LOG.info("[render] luka Motion Blur is back on");
         }
-        if (finished) {
-            return;
-        }
-        finished = true;
-        active = null;
-        LiveLook.replayEnded();
-        Inputs.endTick();
-        // keys the viewer passed on to the key bindings (see ReplayScreen) are not pressed in the game that comes back
-        KeyBinding.unPressAllKeys();
-        lastFinish = why;
-        Determinism.active = false;
-        DynamicFps.resume();
-        AurenderMod.LOG.info("Replay " + why + " after " + frameIndex + " frames");
         if (!preview && !diffMode) {
             try {
                 logParticleSummary();
@@ -2413,17 +2519,92 @@ final class Replay {
         }
         if (sink != null) {
             sink.close();
-            if (sink instanceof FfmpegSink) {
+            if ("cancelled".equals(why)) {
+                // the player stopped it: the part made so far is not kept
+                ClipFiles.deleteOutput(outFile, sink instanceof PngSink);
+            } else if (sink instanceof FfmpegSink) {
                 // the finished video gets the recording's sound (none: nothing happens). Render jobs wait for it,
                 // since the clips are joined next; a render from the menus gets it in the background
                 SoundMux.afterRender(outFile, recFile, (rangeStartT - rec.startTime()) / 1e9, frameDur * outFps / 1e9,
                         RenderJob.active());
             }
+            sink = null;
         }
         if (acc != null) {
             acc.delete();
+            acc = null;
         }
         deleteRenderTarget();
+        if (savedFboEnable != null) {
+            mc.gameSettings.fboEnable = savedFboEnable;
+            try {
+                mc.getFramebuffer().deleteFramebuffer();
+                ((MinecraftAccessor) mc).aurender$resize(Math.max(1, Display.getWidth()), Math.max(1, Display.getHeight()));
+            } catch (Throwable t) {
+                AurenderMod.LOG.warn("Could not restore the game framebuffer setting: " + t);
+            }
+            savedFboEnable = null;
+        }
+        if (uncapped) {
+            mc.gameSettings.limitFramerate = savedFramerate;
+            uncapped = false;
+        }
+        System.clearProperty("luka.rendering");
+        if (customSize) {
+            customSize = false;
+            try {
+                ((MinecraftAccessor) mc).aurender$resize(Math.max(1, Display.getWidth()), Math.max(1, Display.getHeight()));
+            } catch (Throwable t) {
+                AurenderMod.LOG.warn("Could not set the game back to the window size: " + t);
+            }
+        }
+        Display.setTitle(savedTitle != null ? savedTitle : "Minecraft 1.8.9");
+    }
+
+    /** A render from the viewer ended: back to the viewer where it was started, paused there, with the outcome in the panel. */
+    private void backToViewer(String why) {
+        boolean made = why.startsWith("finished") && frameIndex > 0;
+        endRender(why);
+        lastFinish = why;
+        AurenderMod.LOG.info("Render " + why + " after " + frameIndex + " frames, back to the viewer");
+        if (made) {
+            renderedTo = AurenderMod.outputPng
+                    ? new File(outFile.getParentFile(), outFile.getName().replaceAll("\\.mp4$", "") + "-frames") : outFile;
+        } else {
+            renderStopped = "cancelled".equals(why) ? null : renderProblem != null ? renderProblem : "The render stopped: " + why;
+        }
+        renderProblem = null;
+        stopWhy = null;
+        renderFromViewer = false;
+        renderFirstFrameNs = 0;
+        pendingSeekT = viewerT;
+        pendingPaused = viewerPaused;
+        restart(true);
+    }
+
+    private void finish(String why) {
+        if (finished) {
+            return;
+        }
+        if (renderFromViewer && !preview && !diffMode && !"closed".equals(why) && !"aborted".equals(why)) {
+            backToViewer(why);
+            return;
+        }
+        endRender(why);
+        finished = true;
+        active = null;
+        ViewerFrame.release();
+        if (screen != null) {
+            screen.disposeRetainedScene();
+        }
+        LiveLook.replayEnded();
+        Inputs.endTick();
+        // keys the viewer passed on to the key bindings (see ViewerScreen) are not pressed in the game that comes back
+        KeyBinding.unPressAllKeys();
+        lastFinish = why;
+        Determinism.active = false;
+        DynamicFps.resume();
+        AurenderMod.LOG.info("Replay " + why + " after " + frameIndex + " frames");
         if (liveIn != null) {
             liveIn.close();
         }
@@ -2437,34 +2618,9 @@ final class Replay {
         }
         muteGlErrorChat(false);
         speedUpChunkBuilding(false);
-        if (savedFboEnable != null) {
-            mc.gameSettings.fboEnable = savedFboEnable;
-            try {
-                mc.getFramebuffer().deleteFramebuffer();
-            ((MinecraftAccessor) mc).aurender$resize(
-                        Math.max(1, Display.getWidth()), Math.max(1, Display.getHeight()));
-            } catch (Throwable t) {
-                AurenderMod.LOG.warn("Could not restore the game framebuffer setting: " + t);
-            }
-            savedFboEnable = null;
-        }
         gs.hideGUI = savedHideGui;
-        if (uncapped) {
-            gs.limitFramerate = savedFramerate;
-            uncapped = false;
-        }
         gs.enableVsync = savedVsync;
         Display.setVSyncEnabled(savedVsync);
-        System.clearProperty("luka.rendering");
-        if (customSize) {
-            customSize = false;
-            try {
-                ((MinecraftAccessor) mc).aurender$resize(Math.max(1, Display.getWidth()), Math.max(1, Display.getHeight()));
-            } catch (Throwable t) {
-                AurenderMod.LOG.warn("Could not set the game back to the window size: " + t);
-            }
-        }
-        Display.setTitle(savedTitle != null ? savedTitle : "Minecraft 1.8.9");
         if (channel != null) {
             channel.close();
         }

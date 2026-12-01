@@ -126,6 +126,21 @@ final class ClipFiles {
         return n;
     }
 
+    /**
+     * A cancelled render's unfinished output: the video, or for PNG output its "-frames" folder (named after the video
+     * file the render would have written). Nothing else is touched.
+     */
+    static void deleteOutput(File video, boolean png) {
+        if (png) {
+            File frames = new File(video.getParentFile(), video.getName().replaceAll("\\.mp4$", "") + "-frames");
+            if (frames.isDirectory()) {
+                deleteTree(frames);
+            }
+        } else {
+            video.delete();
+        }
+    }
+
     private static void moveIfThere(File from, File to) {
         if (from.exists()) {
             from.renameTo(to);

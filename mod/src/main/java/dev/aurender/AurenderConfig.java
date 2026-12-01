@@ -254,6 +254,25 @@ public final class AurenderConfig extends Config {
         }
     }
 
+    /**
+     * The viewer's panel changed a hide switch (the panel and this page edit the same values): this page shows it too.
+     * The value itself is applied and saved by AurenderMod.applySetting.
+     */
+    static void hideChanged(String key, boolean on) {
+        switch (key) {
+            case "hideHud": hideHud = on; break;
+            case "hideHand": hideHand = on; break;
+            case "hideCrosshair": hideCrosshair = on; break;
+            case "hideChat": hideChat = on; break;
+            case "hideScoreboard": hideScoreboard = on; break;
+            case "hideNametags": hideNametags = on; break;
+            case "hideTabList": hideTabList = on; break;
+            case "hideMenus": hideMenus = on; break;
+            case "hideCursor": hideCursor = on; break;
+            default: throw new IllegalArgumentException(key);
+        }
+    }
+
     @Override
     protected void onInitialized(Tree tree) {
         // aurender.properties wins over whatever OneConfig loaded from aurender.json

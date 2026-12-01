@@ -130,8 +130,8 @@ final class RenderJob {
                 AurenderMod.weighting = BlendPlan.normalizeName(p.getProperty("weighting"));
             }
             if (p.getProperty("width") != null && p.getProperty("height") != null) {
-                AurenderMod.renderWidth = intOr("width", 0, 0, ReplayMenuScreen.MAX_W) / 2 * 2;
-                AurenderMod.renderHeight = intOr("height", 0, 0, ReplayMenuScreen.MAX_H) / 2 * 2;
+                AurenderMod.renderWidth = intOr("width", 0, 0, ExportSettings.MAX_W) / 2 * 2;
+                AurenderMod.renderHeight = intOr("height", 0, 0, ExportSettings.MAX_H) / 2 * 2;
             }
             if (p.getProperty("showContainers") != null) {
                 // the replay editor's chest switch is the hide switch "Menus" since live look 3

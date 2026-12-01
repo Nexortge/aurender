@@ -42,6 +42,50 @@ configurations.configureEach {
     }
 }
 
+configurations {
+    gameLibs { transitive = false }
+}
+
+/**
+ * OneConfig's and polycompose's game builds use the game's intermediary names; Aurender is written against the MCP
+ * names. Loom remaps mod dependencies itself (modCompileOnly), but refuses these two (built with a newer Loom, newer
+ * access-widener format), so they are remapped here with Loom's own tiny-remapper and mappings. Compile only.
+ */
+def remapGameLibs = tasks.register('remapGameLibs') {
+    def out = layout.buildDirectory.dir('named-game-libs')
+    inputs.files(configurations.gameLibs)
+    outputs.dir(out)
+    doLast {
+        def ext = net.fabricmc.loom.LoomGradleExtension.get(project)
+        def mappings = ext.mappingConfiguration.tinyMappings
+        def gameJars = ext.getMinecraftJars(net.fabricmc.loom.api.mappings.layered.MappingsNamespace.INTERMEDIARY)
+        def dir = out.get().asFile
+        project.delete(dir)
+        dir.mkdirs()
+        for (File jar : configurations.gameLibs.files) {
+            def remapper = net.fabricmc.tinyremapper.TinyRemapper.newRemapper()
+                    .withMappings(net.fabricmc.tinyremapper.TinyUtils.createTinyMappingProvider(mappings, 'intermediary', 'named'))
+                    .build()
+            def target = new File(dir, jar.name).toPath()
+            def output = new net.fabricmc.tinyremapper.OutputConsumerPath.Builder(target).build()
+            try {
+                // the game and the other library: OneConfig's screen inherits game methods through polycompose's
+                def others = configurations.gameLibs.files.findAll { it != jar }.collect { it.toPath() }
+                remapper.readClassPath((gameJars + others) as java.nio.file.Path[])
+                remapper.readInputs(jar.toPath())
+                remapper.apply(output)
+            } finally {
+                output.close()
+                remapper.finish()
+            }
+            // polycompose's game-free core (ComposeOptions and the like) is nested inside: taken out as it is
+            project.zipTree(jar).matching { include 'META-INF/jars/polycompose-core-*.jar' }.each {
+                java.nio.file.Files.copy(it.toPath(), new File(dir, it.name).toPath())
+            }
+        }
+    }
+}
+
 dependencies {
     minecraft "com.mojang:minecraft:${project.minecraft_version}"
     // Keep the working Forge implementation's MCP source names while Ploceus remaps the
@@ -55,6 +99,11 @@ dependencies {
         compileOnly("org.polyfrost.oneconfig:${part}:${project.oneconfig_version}") { transitive = false }
     }
     compileOnly "org.jetbrains.kotlin:kotlin-stdlib:${project.kotlin_version}"
+    // The viewer's render panel is a OneConfig Compose screen, which is a game class: OneConfig's and polycompose's game
+    // builds, remapped to the names Aurender is written in (remapGameLibs; Loom's own mod remapping refuses them)
+    gameLibs("org.polyfrost.oneconfig:1.8.9-ornithe:${project.oneconfig_version}") { transitive = false }
+    gameLibs("org.polyfrost:polycompose-1.8.9-ornithe:${project.polycompose_version}") { transitive = false }
+    compileOnly fileTree(layout.buildDirectory.dir('named-game-libs')).builtBy(remapGameLibs)
     // JetBrains Compose Multiplatform, the version polycompose bundles (polycompose-1.8.9-ornithe-3.0.10: 1.13.0-alpha02)
     compileOnly "org.jetbrains.compose.foundation:foundation-desktop:${project.compose_version}"
 }
@@ -83,6 +132,10 @@ kotlin {
 tasks.withType(JavaCompile).configureEach {
     options.encoding = 'UTF-8'
     options.release = 8
+    options.compilerArgs << '-Xlint:-options'
+    // OneConfig's and polycompose's game classes (remapGameLibs) are Java 25 class files, which only javac 25 reads;
+    // it still writes Java 8 classes. Gradle finds the JDK through org.gradle.java.installations.paths (~/.gradle).
+    javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(25) }
 }
 
 java {
