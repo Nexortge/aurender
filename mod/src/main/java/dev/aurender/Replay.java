@@ -53,6 +53,8 @@ final class Replay {
     private int outFps;
     /** Blended renders: which subframes each frame averages and their weights (weighting and intensity). */
     private BlendPlan plan;
+    /** The sound tracks, volumes and mix of the render, as they were when it started. */
+    private AudioMix audio = AudioMix.DEFAULT;
     /** Next grid moment to draw, and whether the accumulators hold the frames after the last written one. */
     private long nextGrid;
     private boolean blendCarried;
@@ -273,6 +275,7 @@ final class Replay {
         forcedBlend = false;
         blurDt = 0;
         outFps = AurenderMod.outputFps;
+        audio = AurenderMod.audio;
         int subframes = AurenderMod.blend ? Math.max(1, AurenderMod.subframes) : 1;
         boolean blending = AurenderMod.blend;
         if (!AurenderMod.blend && lukaMotionBlurOn() && outFps <= 120) {
@@ -2539,7 +2542,7 @@ final class Replay {
             } else if (sink instanceof FfmpegSink) {
                 // the finished video gets the recording's sound (none: nothing happens). Render jobs wait for it,
                 // since the clips are joined next; a render from the menus gets it in the background
-                SoundMux.afterRender(outFile, recFile, (rangeStartT - rec.startTime()) / 1e9, frameDur * outFps / 1e9,
+                SoundMux.afterRender(outFile, recFile, (rangeStartT - rec.startTime()) / 1e9, frameDur * outFps / 1e9, audio,
                         RenderJob.active());
             }
             sink = null;

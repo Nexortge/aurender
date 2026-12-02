@@ -34,6 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.minecraft.client.Minecraft
 import org.polyfrost.oneconfig.api.ui.v1.ExperimentalOneConfigUiApi
+import org.polyfrost.oneconfig.api.ui.v1.components.Checkbox
 import org.polyfrost.oneconfig.api.ui.v1.components.ControlStyle
 import org.polyfrost.oneconfig.api.ui.v1.components.DialogTitle
 import org.polyfrost.oneconfig.api.ui.v1.components.ModalDialog
@@ -52,7 +53,7 @@ import kotlin.math.roundToInt
 
 /**
  * The render panel on the right of the viewer, in the player's OneConfig theme: sections that fold (Blending with an
- * on/off switch, Look, Output) and Render at the bottom, which turns into the render's progress and then its outcome.
+ * on/off switch, Audio, Look, Output) and Render at the bottom, which turns into the render's progress and then its outcome.
  * The space left of it is empty: the picture shows through there (ViewerFrame). Tab hides it; Esc opens the viewer
  * menu (Options, Game menu, Close replay). The values are the export settings in AurenderMod, as the old render menu
  * had them (session only, except the hide switches, "use recorded settings" and the encoder row, which are saved).
@@ -63,6 +64,7 @@ internal object ViewerPanel {
     /** The large-render check's lines while it is open, else null. */
     private var bigRender by mutableStateOf<List<String>?>(null)
     private var blendingOpen by mutableStateOf(true)
+    private var audioOpen by mutableStateOf(true)
     private var lookOpen by mutableStateOf(false)
     private var outputOpen by mutableStateOf(true)
     /**
@@ -73,17 +75,17 @@ internal object ViewerPanel {
     private class Exports(
         val fps: Int, val blend: Boolean, val subframes: Int, val shutter: Double, val weighting: String,
         val customWeights: String, val gamma: Double, val width: Int, val height: Int, val png: Boolean, val encoderArgs: String, val recorded: Boolean,
-        val hides: Map<String, Boolean>,
+        val hides: Map<String, Boolean>, val audio: AudioMix,
     ) {
         override fun equals(other: Any?) = other is Exports && fields() == other.fields()
         override fun hashCode() = fields().hashCode()
-        private fun fields() = listOf(fps, blend, subframes, shutter, weighting, customWeights, gamma, width, height, png, encoderArgs, recorded, hides)
+        private fun fields() = listOf(fps, blend, subframes, shutter, weighting, customWeights, gamma, width, height, png, encoderArgs, recorded, hides, audio)
 
         companion object {
             fun now() = Exports(
                 AurenderMod.outputFps, AurenderMod.blend, AurenderMod.subframes, AurenderMod.shutter, AurenderMod.weighting,
                 AurenderMod.customWeights, AurenderMod.blendGamma, AurenderMod.renderWidth, AurenderMod.renderHeight, AurenderMod.outputPng, AurenderMod.encoderArgs,
-                AurenderMod.useRecordedSettings, AurenderMod.HIDE_SETTINGS.associateWith { AurenderMod.hide(it) },
+                AurenderMod.useRecordedSettings, AurenderMod.HIDE_SETTINGS.associateWith { AurenderMod.hide(it) }, AurenderMod.audio,
             )
         }
     }
@@ -180,6 +182,7 @@ internal object ViewerPanel {
                     ScrollContainer(rememberScrollState(), Modifier.weight(1f).fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth()) {
                             Blending()
+                            Audio()
                             Look()
                             Output()
                         }
@@ -256,20 +259,28 @@ internal object ViewerPanel {
     /** Counts refused values: a refusal builds the number boxes afresh, so they show the value that was kept. */
     private var refusals by mutableStateOf(0)
 
-    /** A number box; [onChange] returns false to refuse a value that can't work (0, negative), which then isn't kept. */
+    /** A number box on a line of its own, [label] on the left; see [NumberBox]. */
     @Composable
     private fun Number(label: String, value: Float, range: ClosedFloatingPointRange<Float>, decimals: Int, step: Float,
                        onChange: (Float) -> Boolean) {
-        Line(label) {
-            key(refusals) {
-                NumberField(value, {
-                    if (!onChange(it)) {
-                        refusals++
-                        typingIn.remove(label) // the box is built afresh: the old one can't say it lost the keyboard
-                    }
-                    changed()
-                }, Modifier.width(110.dp).typingBox(label), range = range, step = step, decimals = decimals)
-            }
+        Line(label) { NumberBox(label, value, range, decimals, step, onChange = onChange) }
+    }
+
+    /**
+     * A number box ([name] tells it apart from the others); [onChange] returns false to refuse a value that can't work
+     * (0, negative), which then isn't kept.
+     */
+    @Composable
+    private fun NumberBox(name: String, value: Float, range: ClosedFloatingPointRange<Float>, decimals: Int, step: Float,
+                          unit: String? = null, onChange: (Float) -> Boolean) {
+        key(refusals) {
+            NumberField(value, {
+                if (!onChange(it)) {
+                    refusals++
+                    typingIn.remove(name) // the box is built afresh: the old one can't say it lost the keyboard
+                }
+                changed()
+            }, Modifier.width(110.dp).typingBox(name), range = range, step = step, decimals = decimals, unit = unit)
         }
     }
 
@@ -345,6 +356,35 @@ internal object ViewerPanel {
         }
         Text("%,d %s blended".format(n, if (n == 1) "frame" else "frames"), color = theme.textColorSecondary,
             legacyFormatting = false)
+    }
+
+    /** Per sound track: in the video or not, and its volume (no upper limit); then one mixed track or one per sound track. */
+    @Composable
+    private fun Audio() {
+        Section("Audio", audioOpen, { audioOpen = !audioOpen }) {
+            for ((t, name) in SoundFiles.TRACKS.withIndex()) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(v.audio.on(t), {
+                        AurenderMod.audio = AurenderMod.audio.withOn(t, it)
+                        changed()
+                    })
+                    Spacer(Modifier.width(8.dp))
+                    Text(name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, legacyFormatting = false)
+                    // the box goes below 0 so that a negative is refused rather than turned into 0 (silent)
+                    NumberBox("volume$name", v.audio.volume(t).toFloat(), -1f..Float.MAX_VALUE, 0, 5f, "%") {
+                        AudioMix.usableVolume(it.toDouble()).also { ok ->
+                            if (ok) AurenderMod.audio = AurenderMod.audio.withVolume(t, it.toDouble())
+                        }
+                    }
+                }
+            }
+            Line("Tracks") {
+                Select(v.audio.mix(), listOf(false, true), {
+                    AurenderMod.audio = AurenderMod.audio.withMix(it)
+                    changed()
+                }, Modifier.width(150.dp), label = { if (it) "Mix" else "Separate" })
+            }
+        }
     }
 
     private val hides = listOf(

@@ -321,14 +321,17 @@ final class SelfTest {
                 inVideos &= v.getAbsoluteFile().getParentFile().equals(Library.videos(Library.Kind.RECORDINGS).getAbsoluteFile());
             }
             check("its video is in recordings/videos/", inVideos, videos.isEmpty() ? "no video for " + recorded.getName() : videos.toString());
-            if (SoundFiles.existing(recorded) != null) {
+            File sound = SoundFiles.existing(recorded);
+            if (sound != null) {
                 for (File v : videos) {
                     if (v.isFile()) {
+                        String what = "its video has the sound tracks the audio settings choose (" + AurenderMod.audio + ")";
                         try {
+                            java.util.List<String> want = AurenderMod.audio.titlesOut(SoundMux.probe(AurenderMod.ffmpegPath, sound).audioTitles);
                             SoundMux.Info i = SoundMux.probe(AurenderMod.ffmpegPath, v);
-                            check("its video has the four sound tracks", i.audio == SoundFiles.TRACKS.length, i.audio + " " + i.audioTitles);
+                            check(what, i.audioTitles.equals(want), i.audio + " " + i.audioTitles + ", wanted " + want);
                         } catch (Exception e) {
-                            check("its video has the four sound tracks", false, e.toString());
+                            check(what, false, e.toString());
                         }
                     }
                 }

@@ -139,6 +139,8 @@ final class RenderJob {
                 AurenderMod.subframes = BlendPlan.drawnFromOld(blended, intensity);
                 AurenderMod.shutter = BlendPlan.intensityFromOld(blended, intensity);
             }
+            // the sound tracks, volumes and mix, as in aurender.properties (trackMic=false, volumeMic=50, mixAudio=true, ...)
+            AurenderMod.audio = AudioMix.load(p, AurenderMod.audio);
             if (p.getProperty("width") != null && p.getProperty("height") != null) {
                 AurenderMod.renderWidth = intOr("width", 0, 0, ExportSettings.MAX_W) / 2 * 2;
                 AurenderMod.renderHeight = intOr("height", 0, 0, ExportSettings.MAX_H) / 2 * 2;

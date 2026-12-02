@@ -37,6 +37,8 @@ public final class AurenderMod implements ClientModInitializer {
     static String customWeights = "1 2 4 2 1";
     /** Gamma of the blend, on Interpolini's scale: 1 = plain average, 2.2 = the look Aurender always had (BlendPlan). */
     static double blendGamma = BlendPlan.GAMMA;
+    /** Which sound tracks go into a video, at what volume, mixed or separate (the render panel's Audio section). */
+    static AudioMix audio = AudioMix.DEFAULT;
     static int warmupFrames = 60;
     static boolean exportVideo = true;
     static boolean blend = true;
@@ -498,6 +500,7 @@ public final class AurenderMod implements ClientModInitializer {
         double g = decimal(p, "blendingGamma", blendGamma);
         blendGamma = BlendPlan.usableGamma(g) ? g : blendGamma;
         p.remove("blendGamma"); // the first ticket-04 build's scale (1 = 2.2), never released
+        audio = AudioMix.load(p, audio);
         warmupFrames = integer(p, "warmupFrames", warmupFrames, 0, 1000);
         maxSeconds = integer(p, "maxSeconds", maxSeconds, 0, 100000);
         maxRecordMinutes = integer(p, "maxRecordMinutes", maxRecordMinutes, 0, 1440);
@@ -567,6 +570,7 @@ public final class AurenderMod implements ClientModInitializer {
         p.setProperty("weighting", weighting);
         p.setProperty("customWeights", customWeights);
         p.setProperty("blendingGamma", Double.toString(blendGamma));
+        audio.store(p);
         p.setProperty("warmupFrames", Integer.toString(warmupFrames));
         p.setProperty("maxSeconds", Integer.toString(maxSeconds));
         p.setProperty("maxRecordMinutes", Integer.toString(maxRecordMinutes));

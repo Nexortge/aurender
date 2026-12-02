@@ -16,8 +16,9 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Puts a recording's sound file ({@link SoundFiles}) into a finished render: every track (Minecraft, Discord, Mic,
- * Desktop), titled, lined up with the picture. The sound file's time 0 is the recording's first frame, so the only
+ * Puts a recording's sound file ({@link SoundFiles}) into a finished render, lined up with the picture: the tracks
+ * (Minecraft, Discord, Mic, Desktop) the audio settings ({@link AudioMix}) choose, each at its volume, as separate
+ * titled tracks or mixed into one. The sound file's time 0 is the recording's first frame, so the only
  * timing is where the render starts in the recording (and its speed). The video stream is copied untouched; the
  * sound is cut and padded with silence to exactly the video's length and encoded as AAC. The video is replaced in one
  * rename, and only when the new file checks out: any problem leaves the silent video as it was.
@@ -34,10 +35,11 @@ final class SoundMux {
     /**
      * After a render: adds the sound to {@code video} when {@code recording} has a sound file. {@code startSeconds}
      * is where the render starts in the recording, {@code speed} the recorded seconds each video second covers (0.5
-     * for half-speed slow motion). With {@code wait} it runs here and returns when done (render jobs join the clips
-     * next); otherwise on its own thread.
+     * for half-speed slow motion), {@code audio} the tracks, volumes and mix to use. With {@code wait} it runs here and
+     * returns when done (render jobs join the clips next); otherwise on its own thread.
      */
-    static void afterRender(final File video, final File recording, final double startSeconds, final double speed, boolean wait) {
+    static void afterRender(final File video, final File recording, final double startSeconds, final double speed,
+                            final AudioMix audio, boolean wait) {
         final File sound = SoundFiles.existing(recording);
         if (sound == null) {
             return; // no sound: the render stays exactly as it was
@@ -46,7 +48,7 @@ final class SoundMux {
         Runnable r = new Runnable() {
             public void run() {
                 try {
-                    String result = add(AurenderMod.ffmpegPath, video, sound, startSeconds, speed);
+                    String result = add(AurenderMod.ffmpegPath, video, sound, startSeconds, speed, audio);
                     AurenderMod.LOG.info("[audio] " + video.getName() + ": " + result);
                 } catch (Throwable t) {
                     AurenderMod.LOG.error("[audio] could not add the sound to " + video.getName() + "; the video stays silent", t);
@@ -65,7 +67,7 @@ final class SoundMux {
     }
 
     /** Does the work of {@link #afterRender}; returns what happened, for the log. */
-    static String add(String ffmpeg, File video, File sound, double startSeconds, double speed)
+    static String add(String ffmpeg, File video, File sound, double startSeconds, double speed, AudioMix audio)
             throws IOException, InterruptedException {
         if (!video.isFile() || video.length() == 0) {
             return "no video to add the sound to";
@@ -73,6 +75,10 @@ final class SoundMux {
         Info o = probe(ffmpeg, sound);
         if (o.audio == 0) {
             return sound.getName() + " has no tracks";
+        }
+        int want = audio.titlesOut(o.audioTitles).size();
+        if (want == 0) {
+            return "no sound track is chosen (" + audio + "); the video stays silent";
         }
         Info v = probe(ffmpeg, video);
         if (v.duration <= 0) {
@@ -82,8 +88,8 @@ final class SoundMux {
             return "the video already has sound";
         }
         double offset = Math.max(0, startSeconds); // seconds into the sound file where the video starts
-        String plan = String.format(Locale.ROOT, "%s (%.3f s, %d track(s) %s); video %.3f s from %.3f s in the recording, speed %.3f",
-                sound.getName(), o.duration, o.audio, o.audioTitles, v.duration, offset, speed);
+        String plan = String.format(Locale.ROOT, "%s (%.3f s, %d track(s) %s); video %.3f s from %.3f s in the recording, speed %.3f; %s",
+                sound.getName(), o.duration, o.audio, o.audioTitles, v.duration, offset, speed, audio);
         AurenderMod.LOG.info("[audio] " + plan);
         if (offset >= o.duration) {
             return "the sound file does not cover this part of the recording (" + plan + ")";
@@ -92,27 +98,30 @@ final class SoundMux {
         File tmp = new File(video.getParentFile(), "." + video.getName() + ".audio" + extension(video.getName()));
         tmp.delete();
         tmp.deleteOnExit();
-        List<String> cmd = command(ffmpeg, video, sound, tmp, v, o, offset, speed);
+        List<String> cmd = command(ffmpeg, video, sound, tmp, v, o, offset, speed, audio);
         Run run = run(cmd);
         if (run.code != 0 || !tmp.isFile() || tmp.length() == 0) {
             tmp.delete();
             return "ffmpeg failed (code " + run.code + "): " + run.output.trim() + "; the video stays silent. Command: " + cmd;
         }
         Info out = probe(ffmpeg, tmp);
-        if (out.audio != o.audio || Math.abs(out.duration - v.duration) > 0.1 || out.video != v.video) {
+        if (out.audio != want || Math.abs(out.duration - v.duration) > 0.1 || out.video != v.video) {
             tmp.delete();
             return String.format(Locale.ROOT, "the new file did not check out (%d video, %d audio, %.3f s; wanted %d, %d, %.3f s); the video stays silent",
-                    out.video, out.audio, out.duration, v.video, o.audio, v.duration);
+                    out.video, out.audio, out.duration, v.video, want, v.duration);
         }
         replace(tmp, video);
-        return "added " + o.audio + " sound track(s) " + o.audioTitles;
+        return "added " + out.audio + " sound track(s) " + out.audioTitles;
     }
 
     /**
      * ffmpeg: the video (copied), then the sound file from the offset, each track brought to the video's timeline:
      * sped up or slowed down with the video (see tempo), padded with silence at the end and cut to the video's length.
+     * Only the tracks {@code audio} chooses, each at its volume; mixed, they are added up (not averaged, so each keeps
+     * its volume) into one track.
      */
-    static List<String> command(String ffmpeg, File video, File sound, File out, Info v, Info o, double offset, double speed) {
+    static List<String> command(String ffmpeg, File video, File sound, File out, Info v, Info o, double offset, double speed,
+                                AudioMix audio) {
         List<String> cmd = new ArrayList<String>(Arrays.asList(ffmpeg, "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
                 "-i", video.getAbsolutePath()));
         if (offset > 0) {
@@ -121,21 +130,35 @@ final class SoundMux {
         cmd.addAll(Arrays.asList("-i", sound.getAbsolutePath()));
         StringBuilder graph = new StringBuilder();
         String len = seconds(v.duration);
-        int tracks = o.audio;
-        for (int i = 0; i < tracks; i++) {
-            if (i > 0) {
+        List<Integer> chosen = audio.chosen(o.audioTitles);
+        for (int i : chosen) {
+            if (graph.length() > 0) {
                 graph.append(';');
             }
             graph.append("[1:a:").append(i).append("]aresample=async=1:first_pts=0");
             graph.append(tempo(speed, rate(o.audioFormats.get(i))));
+            graph.append(volume(audio.volumeOf(o.audioTitles.get(i), i)));
             graph.append(",asetpts=N/SR/TB,apad=whole_dur=").append(len).append(",atrim=duration=").append(len);
             graph.append("[a").append(i).append(']');
         }
-        cmd.addAll(Arrays.asList("-filter_complex", graph.toString(), "-map", "0:v"));
-        for (int i = 0; i < tracks; i++) {
-            cmd.addAll(Arrays.asList("-map", "[a" + i + "]"));
+        List<String> maps = new ArrayList<String>();
+        if (audio.mix() && chosen.size() > 1) {
+            graph.append(';');
+            for (int i : chosen) {
+                graph.append("[a").append(i).append(']');
+            }
+            graph.append("amix=inputs=").append(chosen.size()).append(":normalize=0[mix]");
+            maps.add("[mix]");
+        } else {
+            for (int i : chosen) {
+                maps.add("[a" + i + "]");
+            }
         }
-        titles(cmd, o.audioTitles);
+        cmd.addAll(Arrays.asList("-filter_complex", graph.toString(), "-map", "0:v"));
+        for (String m : maps) {
+            cmd.addAll(Arrays.asList("-map", m));
+        }
+        titles(cmd, audio.titlesOut(o.audioTitles));
         output(cmd, v, out);
         return cmd;
     }
@@ -213,6 +236,11 @@ final class SoundMux {
             return "";
         }
         return ",asetrate=" + Math.max(1, Math.round(rate * speed)) + ",aresample=" + rate;
+    }
+
+    /** A track's volume (in %) as a filter: ",volume=0.500000"; empty at 100 %, so the default sound is untouched. */
+    static String volume(double percent) {
+        return percent == 100 ? "" : String.format(Locale.ROOT, ",volume=%.6f", percent / 100);
     }
 
     /** The sample rate in an {@link Info#audioFormats} entry ("48000 stereo"), 48000 when it isn't there. */
