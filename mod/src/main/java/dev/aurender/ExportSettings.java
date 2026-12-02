@@ -61,10 +61,8 @@ final class ExportSettings {
         }
         int fps = AurenderMod.outputFps;
         long frames = (long) Math.ceil(seconds * fps);
-        int subframes = AurenderMod.blend ? Math.max(1, AurenderMod.subframes) : 1;
-        // subframes drawn per output frame: an intensity over 1 shares subframes between neighbouring frames
-        BlendPlan plan = new BlendPlan(subframes, AurenderMod.shutter, AurenderMod.weighting);
-        int draws = subframes > 1 ? Math.min(plan.n, plan.perFrame) : 1;
+        // subframes drawn per output frame (an intensity over 1 shares them between neighbouring frames, so it adds none)
+        int draws = AurenderMod.blend ? Math.max(1, AurenderMod.subframes) : 1;
         double bytesPerPixel;
         String kind;
         if (AurenderMod.outputPng) {
@@ -84,12 +82,12 @@ final class ExportSettings {
         if (!big) {
             return null;
         }
-        double minutes = frames * draws * MS_PER_SUBFRAME_1080P * ((double) w * h / (1920.0 * 1080.0)) / 60000.0;
+        double minutes = (double) frames * draws * MS_PER_SUBFRAME_1080P * ((double) w * h / (1920.0 * 1080.0)) / 60000.0;
         return new String[]{
                 String.format("%,d frames: %.1f s at %,d fps, %d x %d", frames, seconds, fps, w, h),
                 "Estimated size: about " + size(bytes) + " of " + kind + " (could be half or twice that)",
                 "Free space on that drive: " + size(free) + (bytes > free ? "  - probably not enough" : ""),
-                "Render time: about " + (minutes < 1 ? "a minute" : String.format("%.0f minutes", minutes)) + (subframes > 1 ? " (" + subframes + " subframes per frame)" : ""),
+                "Render time: about " + (minutes < 1 ? "a minute" : String.format("%.0f minutes", minutes)) + (draws > 1 ? String.format(" (%,d subframes per frame)", draws) : ""),
         };
     }
 

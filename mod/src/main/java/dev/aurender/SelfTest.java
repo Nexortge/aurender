@@ -253,7 +253,7 @@ final class SelfTest {
                     mc.gameSettings.renderDistanceChunks = 6;
                     mc.renderGlobal.loadRenderers();
                     AurenderMod.outputFps = Integer.getInteger("aurender.viewer.fps", 240);
-                    AurenderMod.subframes = 4;
+                    AurenderMod.subframes = 8;
                     AurenderMod.blend = Boolean.parseBoolean(System.getProperty("aurender.viewer.blend", "true"));
                     AurenderMod.outputPng = Boolean.getBoolean("aurender.viewer.png");
                     AurenderMod.maxSeconds = Integer.getInteger("aurender.viewer.seconds", 0);

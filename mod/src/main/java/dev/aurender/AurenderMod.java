@@ -27,11 +27,16 @@ public final class AurenderMod implements ClientModInitializer {
     static int clientMenuKey = Keyboard.KEY_RSHIFT;
     static volatile long lastBeat;
     static int outputFps = 60;
-    static int subframes = 16;
-    /** Intensity of the in-mod frame blending: how many output frame intervals each frame's subframes span (0.05 to 2). */
+    /** Frames drawn per output frame when blending (subframe fps = output fps x subframes). */
+    static int subframes = 32;
+    /** Intensity of the in-mod frame blending: how many output frame intervals each frame's subframes span (above 0). */
     static double shutter = 0.5;
-    /** How the subframes of one frame are weighted (BlendPlan.WEIGHTINGS). */
+    /** How the subframes of one frame are weighted (BlendPlan.WEIGHTINGS, or BlendPlan.CUSTOM: {@link #customWeights}). */
     static String weighting = "equal";
+    /** The player's own weighting numbers, like "1 2 4 2 1" (used when the weighting is custom). */
+    static String customWeights = "1 2 4 2 1";
+    /** Gamma of the blend: subframes are summed to the power 2.2 x gamma (1 = the look Aurender always had). */
+    static double blendGamma = 1.0;
     static int warmupFrames = 60;
     static boolean exportVideo = true;
     static boolean blend = true;
@@ -476,10 +481,21 @@ public final class AurenderMod implements ClientModInitializer {
                 LOG.warn("Could not read " + file, e);
             }
         }
-        outputFps = integer(p, "outputFps", outputFps, 1, 1_000_000);
-        subframes = integer(p, "subframes", subframes, 1, 4096);
-        shutter = BlendPlan.clampIntensity(decimal(p, "shutter", shutter));
+        outputFps = integer(p, "outputFps", outputFps, 1, Integer.MAX_VALUE);
+        if (p.containsKey("subframesPerFrame")) {
+            subframes = integer(p, "subframesPerFrame", subframes, 1, Integer.MAX_VALUE);
+            shutter = positive(p, "shutter", shutter);
+        } else if (p.containsKey("subframes")) {
+            // before the render revamp (ticket 04) "subframes" was the number blended: the same render in the new terms
+            int blended = integer(p, "subframes", 16, 1, Integer.MAX_VALUE);
+            double old = decimal(p, "shutter", shutter);
+            subframes = BlendPlan.drawnFromOld(blended, old);
+            shutter = BlendPlan.intensityFromOld(blended, old);
+        }
+        p.remove("subframes");
         weighting = BlendPlan.normalizeName(p.getProperty("weighting", weighting));
+        customWeights = p.getProperty("customWeights", customWeights).trim();
+        blendGamma = positive(p, "blendGamma", blendGamma);
         warmupFrames = integer(p, "warmupFrames", warmupFrames, 0, 1000);
         maxSeconds = integer(p, "maxSeconds", maxSeconds, 0, 100000);
         maxRecordMinutes = integer(p, "maxRecordMinutes", maxRecordMinutes, 0, 1440);
@@ -544,9 +560,11 @@ public final class AurenderMod implements ClientModInitializer {
         }
 
         p.setProperty("outputFps", Integer.toString(outputFps));
-        p.setProperty("subframes", Integer.toString(subframes));
+        p.setProperty("subframesPerFrame", Integer.toString(subframes));
         p.setProperty("shutter", Double.toString(shutter));
         p.setProperty("weighting", weighting);
+        p.setProperty("customWeights", customWeights);
+        p.setProperty("blendGamma", Double.toString(blendGamma));
         p.setProperty("warmupFrames", Integer.toString(warmupFrames));
         p.setProperty("maxSeconds", Integer.toString(maxSeconds));
         p.setProperty("maxRecordMinutes", Integer.toString(maxRecordMinutes));
@@ -757,6 +775,12 @@ public final class AurenderMod implements ClientModInitializer {
         } catch (NumberFormatException e) {
             return fallback;
         }
+    }
+
+    /** A value above 0 (an intensity, a gamma); anything else keeps the fallback. */
+    private static double positive(Properties p, String key, double fallback) {
+        double v = decimal(p, key, fallback);
+        return BlendPlan.usable(v) ? v : fallback;
     }
 
     private static double decimal(Properties p, String key, double fallback) {

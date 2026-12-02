@@ -11,20 +11,12 @@ import java.nio.ByteBuffer;
 
 /**
  * Float16 accumulation buffers ("slots", one per output frame being blended at the same time). Each subframe is copied once
- * ({@link #capture}), converted from sRGB to linear light, scaled by its weight and added to every slot it counts in
+ * ({@link #capture}), converted from sRGB to linear light (to the power 2.2 x gamma, see BlendPlan), scaled by its weight and added to every slot it counts in
  * ({@link #addCaptured}); {@link #resolve} converts a slot's sum back to sRGB and draws it into the game framebuffer.
  */
 final class Accumulator {
     private static final String VERT =
             "void main() { gl_Position = ftransform(); gl_TexCoord[0] = gl_MultiTexCoord0; }";
-    private static final String FRAG_ADD =
-            "uniform sampler2D tex; uniform float weight;\n"
-            + "void main() { vec3 c = texture2D(tex, gl_TexCoord[0].xy).rgb;\n"
-            + "  gl_FragColor = vec4(pow(c, vec3(2.2)) * weight, weight); }";
-    private static final String FRAG_OUT =
-            "uniform sampler2D tex;\n"
-            + "void main() { vec3 c = texture2D(tex, gl_TexCoord[0].xy).rgb;\n"
-            + "  gl_FragColor = vec4(pow(c, vec3(1.0 / 2.2)), 1.0); }";
 
     private final int w, h;
     /** One float16 texture and framebuffer per slot. */
@@ -33,7 +25,7 @@ final class Accumulator {
     private final int staging;
     private final int progAdd, progOut;
 
-    Accumulator(int w, int h, int slots) {
+    Accumulator(int w, int h, int slots, double gamma) {
         this.w = w;
         this.h = h;
         int count = Math.max(1, slots);
@@ -66,8 +58,8 @@ final class Accumulator {
                     GL11.GL_TEXTURE_2D, tex[i], 0);
         }
         restoreGameFramebuffer();
-        progAdd = program(FRAG_ADD);
-        progOut = program(FRAG_OUT);
+        progAdd = program(BlendPlan.shaderIn(gamma));
+        progOut = program(BlendPlan.shaderOut(gamma));
     }
 
     private static int program(String frag) {

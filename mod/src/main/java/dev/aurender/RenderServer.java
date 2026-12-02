@@ -38,8 +38,8 @@ final class RenderServer {
 
     // the settings each job may change, as the game had them when the server started
     private int outputFps, subframes, maxSeconds, renderWidth, renderHeight;
-    private double shutter;
-    private String weighting;
+    private double shutter, blendGamma;
+    private String weighting, customWeights;
     private boolean exportVideo, blend, outputPng, hideMenus;
     private float fov, gamma;
     private int renderDistance, particles;
@@ -155,6 +155,8 @@ final class RenderServer {
         subframes = AurenderMod.subframes;
         shutter = AurenderMod.shutter;
         weighting = AurenderMod.weighting;
+        customWeights = AurenderMod.customWeights;
+        blendGamma = AurenderMod.blendGamma;
         maxSeconds = AurenderMod.maxSeconds;
         renderWidth = AurenderMod.renderWidth;
         renderHeight = AurenderMod.renderHeight;
@@ -180,6 +182,8 @@ final class RenderServer {
         AurenderMod.subframes = subframes;
         AurenderMod.shutter = shutter;
         AurenderMod.weighting = weighting;
+        AurenderMod.customWeights = customWeights;
+        AurenderMod.blendGamma = blendGamma;
         AurenderMod.maxSeconds = maxSeconds;
         AurenderMod.renderWidth = renderWidth;
         AurenderMod.renderHeight = renderHeight;

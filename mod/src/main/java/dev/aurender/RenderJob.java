@@ -23,6 +23,7 @@ import java.util.Properties;
  * output=C:/.../My edit.mp4      status=C:/.../status.properties
  * fps=60  blend=true  subframes=16  width=1920  height=1080      (optional; left out = the player's settings)
  * intensity=1.0  weighting=ascending                              (optional; frame blending, see BlendPlan)
+ * (subframes here is the number blended per frame, as the editor has always sent it; it becomes the subframes drawn)
  * clips=2
  * clip.0.file=C:/.../rec-1.aur  clip.0.start=1.5  clip.0.end=8.25
  * clip.1.file=C:/.../rec-2.aur  clip.1.start=0    clip.1.end=4
@@ -114,20 +115,29 @@ final class RenderJob {
             AurenderMod.outputPng = preview;
             AurenderMod.exportVideo = true;
             AurenderMod.maxSeconds = 0;
-            AurenderMod.outputFps = intOr("fps", AurenderMod.outputFps, 1, 1_000_000);
-            AurenderMod.subframes = intOr("subframes", AurenderMod.subframes, 1, 4096);
+            AurenderMod.outputFps = intOr("fps", AurenderMod.outputFps, 1, Integer.MAX_VALUE);
             if (p.getProperty("blend") != null) {
                 AurenderMod.blend = Boolean.parseBoolean(p.getProperty("blend").trim());
             }
             if (p.getProperty("intensity") != null) {
                 try {
-                    AurenderMod.shutter = BlendPlan.clampIntensity(Double.parseDouble(p.getProperty("intensity").trim()));
+                    double intensity = Double.parseDouble(p.getProperty("intensity").trim());
+                    if (BlendPlan.usable(intensity)) {
+                        AurenderMod.shutter = intensity;
+                    }
                 } catch (NumberFormatException ignored) {
                     // keep the player's intensity
                 }
             }
             if (p.getProperty("weighting") != null) {
                 AurenderMod.weighting = BlendPlan.normalizeName(p.getProperty("weighting"));
+            }
+            if (p.getProperty("subframes") != null) {
+                // the editor's subframes are the blended count (the old meaning): the same render in today's terms
+                int blended = intOr("subframes", 16, 1, Integer.MAX_VALUE);
+                double intensity = AurenderMod.shutter;
+                AurenderMod.subframes = BlendPlan.drawnFromOld(blended, intensity);
+                AurenderMod.shutter = BlendPlan.intensityFromOld(blended, intensity);
             }
             if (p.getProperty("width") != null && p.getProperty("height") != null) {
                 AurenderMod.renderWidth = intOr("width", 0, 0, ExportSettings.MAX_W) / 2 * 2;

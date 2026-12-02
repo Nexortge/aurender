@@ -4,6 +4,7 @@ package dev.aurender
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -70,17 +72,17 @@ internal object ViewerPanel {
      */
     private class Exports(
         val fps: Int, val blend: Boolean, val subframes: Int, val shutter: Double, val weighting: String,
-        val width: Int, val height: Int, val png: Boolean, val encoderArgs: String, val recorded: Boolean,
+        val customWeights: String, val gamma: Double, val width: Int, val height: Int, val png: Boolean, val encoderArgs: String, val recorded: Boolean,
         val hides: Map<String, Boolean>,
     ) {
         override fun equals(other: Any?) = other is Exports && fields() == other.fields()
         override fun hashCode() = fields().hashCode()
-        private fun fields() = listOf(fps, blend, subframes, shutter, weighting, width, height, png, encoderArgs, recorded, hides)
+        private fun fields() = listOf(fps, blend, subframes, shutter, weighting, customWeights, gamma, width, height, png, encoderArgs, recorded, hides)
 
         companion object {
             fun now() = Exports(
                 AurenderMod.outputFps, AurenderMod.blend, AurenderMod.subframes, AurenderMod.shutter, AurenderMod.weighting,
-                AurenderMod.renderWidth, AurenderMod.renderHeight, AurenderMod.outputPng, AurenderMod.encoderArgs,
+                AurenderMod.customWeights, AurenderMod.blendGamma, AurenderMod.renderWidth, AurenderMod.renderHeight, AurenderMod.outputPng, AurenderMod.encoderArgs,
                 AurenderMod.useRecordedSettings, AurenderMod.HIDE_SETTINGS.associateWith { AurenderMod.hide(it) },
             )
         }
@@ -251,12 +253,23 @@ internal object ViewerPanel {
         }
     }
 
+    /** Counts refused values: a refusal builds the number boxes afresh, so they show the value that was kept. */
+    private var refusals by mutableStateOf(0)
+
+    /** A number box; [onChange] returns false to refuse a value that can't work (0, negative), which then isn't kept. */
     @Composable
     private fun Number(label: String, value: Float, range: ClosedFloatingPointRange<Float>, decimals: Int, step: Float,
-                       onChange: (Float) -> Unit) {
+                       onChange: (Float) -> Boolean) {
         Line(label) {
-            NumberField(value, { onChange(it); changed() }, Modifier.width(110.dp).typingBox(label),
-                range = range, step = step, decimals = decimals)
+            key(refusals) {
+                NumberField(value, {
+                    if (!onChange(it)) {
+                        refusals++
+                        typingIn.remove(label) // the box is built afresh: the old one can't say it lost the keyboard
+                    }
+                    changed()
+                }, Modifier.width(110.dp).typingBox(label), range = range, step = step, decimals = decimals)
+            }
         }
     }
 
@@ -266,20 +279,72 @@ internal object ViewerPanel {
             AurenderMod.blend = it
             changed()
         }) {
-            Number("Output fps", v.fps.toFloat(), 1f..1_000_000f, 0, 1f) { AurenderMod.outputFps = it.roundToInt().coerceAtLeast(1) }
+            // the fields go down to 0 so that 0 (or a negative, which they turn into 0) is refused: the value stays as it was
+            Number("Output fps", v.fps.toFloat(), 0f..Float.MAX_VALUE, 0, 1f) {
+                (it >= 0.5f).also { ok -> if (ok) AurenderMod.outputFps = it.roundToInt() }
+            }
             if (v.blend) {
-                Number("Subframes", v.subframes.toFloat(), 1f..Float.MAX_VALUE, 0, 1f) { AurenderMod.subframes = it.roundToInt().coerceAtLeast(1) }
-                Number("Intensity", v.shutter.toFloat(), BlendPlan.MIN_INTENSITY.toFloat()..BlendPlan.MAX_INTENSITY.toFloat(), 2, 0.05f) {
-                    AurenderMod.shutter = BlendPlan.clampIntensity(it.toDouble())
+                // subframes and subframe fps are one setting: typing either sets the other (an uneven rate rounds to whole subframes)
+                Number("Subframes", v.subframes.toFloat(), 0f..Float.MAX_VALUE, 0, 1f) {
+                    (it >= 0.5f).also { ok -> if (ok) AurenderMod.subframes = it.roundToInt() }
                 }
+                Number("Subframe fps", BlendPlan.subframeFps(v.fps, v.subframes).toFloat(), 0f..Float.MAX_VALUE, 0, v.fps.toFloat()) {
+                    val s = BlendPlan.subframesFor(v.fps, it.toDouble())
+                    (s > 0).also { ok -> if (ok) AurenderMod.subframes = s }
+                }
+                Number("Intensity", v.shutter.toFloat(), 0f..Float.MAX_VALUE, 2, 0.05f) {
+                    BlendPlan.usable(it.toDouble()).also { ok -> if (ok) AurenderMod.shutter = it.toDouble() }
+                }
+                Number("Gamma", v.gamma.toFloat(), 0f..Float.MAX_VALUE, 2, 0.05f) {
+                    BlendPlan.usable(it.toDouble()).also { ok -> if (ok) AurenderMod.blendGamma = it.toDouble() }
+                }
+                val weighting = BlendPlan.normalizeName(v.weighting)
                 Line("Weighting") {
-                    Select(BlendPlan.normalizeName(v.weighting), BlendPlan.WEIGHTINGS.toList(), {
+                    Select(weighting, weightings, {
                         AurenderMod.weighting = it
                         changed()
                     }, Modifier.width(150.dp), label = { BlendPlan.label(it) })
                 }
+                if (weighting == BlendPlan.CUSTOM) CustomWeights()
+                WeightBars()
             }
         }
+    }
+
+    private val weightings = BlendPlan.WEIGHTINGS.toList() + BlendPlan.CUSTOM
+
+    /** The player's own weighting numbers ("1 2 4 2 1"): each usable change counts at once, so the bars follow the typing. */
+    @Composable
+    private fun CustomWeights() {
+        var typed by remember(v.customWeights) { mutableStateOf(v.customWeights) }
+        TextField(typed, {
+            typed = it
+            if (BlendPlan.parseCustom(it) != null) {
+                AurenderMod.customWeights = it
+                changed()
+            }
+        }, Modifier.fillMaxWidth().typingBox("weights"), invalid = BlendPlan.parseCustom(typed) == null)
+    }
+
+    /** At most this many bars: past it, the weighting's shape is drawn at this many. */
+    private const val MAX_BARS = 64
+
+    /** The weights of the frames blended into one video frame, oldest on the left, with how many there are under them. */
+    @Composable
+    private fun WeightBars() {
+        val theme = OneConfigTheme.current
+        val n = BlendPlan(v.subframes, v.shutter, v.weighting, v.customWeights, v.gamma).n
+        val bars = BlendPlan.bars(v.weighting, v.customWeights, n, MAX_BARS)
+        val top = bars.maxOrNull()?.takeIf { it > 0f } ?: 1f
+        Row(Modifier.fillMaxWidth().height(48.dp).padding(top = 6.dp), verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(if (bars.size <= 32) 2.dp else 0.dp)) {
+            for (w in bars) {
+                Box(Modifier.weight(1f).fillMaxHeight((w / top).coerceIn(0.02f, 1f))
+                    .background(theme.accentBrush, theme.shapes.small))
+            }
+        }
+        Text("%,d %s blended".format(n, if (n == 1) "frame" else "frames"), color = theme.textColorSecondary,
+            legacyFormatting = false)
     }
 
     private val hides = listOf(

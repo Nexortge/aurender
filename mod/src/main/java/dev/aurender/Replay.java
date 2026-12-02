@@ -50,8 +50,7 @@ final class Replay {
     private final Minecraft mc = Minecraft.getMinecraft();
     private final Recording rec;
     private File outFile;
-    private int outFps, subframes;
-    private double shutter;
+    private int outFps;
     /** Blended renders: which subframes each frame averages and their weights (weighting and intensity). */
     private BlendPlan plan;
     /** Next grid moment to draw, and whether the accumulators hold the frames after the last written one. */
@@ -274,19 +273,24 @@ final class Replay {
         forcedBlend = false;
         blurDt = 0;
         outFps = AurenderMod.outputFps;
-        subframes = AurenderMod.blend ? Math.max(1, AurenderMod.subframes) : 1;
+        int subframes = AurenderMod.blend ? Math.max(1, AurenderMod.subframes) : 1;
+        boolean blending = AurenderMod.blend;
         if (!AurenderMod.blend && lukaMotionBlurOn() && outFps <= 120) {
             // the live motion blur is a screen effect that cannot run while frames are rendered offline: the same look comes from
             // blending subframes, so a render with luka's Motion Blur on is blended even when "raw high-fps frames" was picked
-            subframes = Math.max(8, AurenderMod.subframes);
+            // at least 8 blended, as before ticket 04 (subframes then meant the number blended)
+            double intensity = BlendPlan.usable(AurenderMod.shutter) ? AurenderMod.shutter : 1.0;
+            subframes = (int) Math.max(AurenderMod.subframes, Math.min(Integer.MAX_VALUE, Math.ceil(8 / intensity)));
+            blending = true;
             forcedBlend = true;
             AurenderMod.LOG.info("[render] Motion Blur is on: blending " + subframes + " subframes per frame instead of writing raw frames");
         }
-        shutter = BlendPlan.clampIntensity(AurenderMod.shutter);
-        plan = new BlendPlan(subframes, shutter, AurenderMod.weighting);
+        // blending off: one frame drawn per output frame, nothing blended (the intensity doesn't count then)
+        plan = blending ? new BlendPlan(subframes, AurenderMod.shutter, AurenderMod.weighting, AurenderMod.customWeights, AurenderMod.blendGamma)
+                : new BlendPlan(1, 1.0, "equal");
         blendCarried = false;
         frameDur = 1e9 / outFps;
-        blurDt = (outFps > 120 && subframes == 1 && lukaMotionBlurOn()) ? 1.0 / outFps : 0;
+        blurDt = (outFps > 120 && !plan.blends() && lukaMotionBlurOn()) ? 1.0 / outFps : 0;
     }
 
     /** Renders the whole recording to an mp4 straight away. */
@@ -1601,8 +1605,9 @@ final class Replay {
             return;
         }
         try {
-            if (subframes > 1) {
-                acc = new Accumulator(w, h, plan.overlap());
+            if (plan.blends()) {
+                plan.weights(); // built here, so numbers too big to blend stop the render with an error, not the game
+                acc = new Accumulator(w, h, plan.overlap(), plan.gamma);
                 blendCarried = false;
                 AurenderMod.LOG.info("[render] blending: " + plan);
                 if (lukaMotionBlurOn()) {
