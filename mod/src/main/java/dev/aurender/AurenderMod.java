@@ -35,7 +35,7 @@ public final class AurenderMod implements ClientModInitializer {
     static String weighting = "equal";
     /** The player's own weighting numbers, like "1 2 4 2 1" (used when the weighting is custom). */
     static String customWeights = "1 2 4 2 1";
-    /** Gamma of the blend, on Interpolini's scale: 1 = plain average, 2.2 = the look Aurender always had (BlendPlan). */
+    /** Gamma of the blend, on Interpolini's scale: 1 = plain average (the default), 2.2 = the look Aurender had before (BlendPlan). */
     static double blendGamma = BlendPlan.GAMMA;
     /** Which sound tracks go into a video, at what volume, mixed or separate (the render panel's Audio section). */
     static AudioMix audio = AudioMix.DEFAULT;
@@ -497,9 +497,11 @@ public final class AurenderMod implements ClientModInitializer {
         p.remove("subframes");
         weighting = BlendPlan.normalizeName(p.getProperty("weighting", weighting));
         customWeights = p.getProperty("customWeights", customWeights).trim();
-        double g = decimal(p, "blendingGamma", blendGamma);
+        double g = decimal(p, "gamma", blendGamma);
         blendGamma = BlendPlan.usableGamma(g) ? g : blendGamma;
+        // the earlier keys held the old default (2.2) the file was given, never a choice: gamma starts at 1 now
         p.remove("blendGamma"); // the first ticket-04 build's scale (1 = 2.2), never released
+        p.remove("blendingGamma"); // 7baf66a, default 2.2
         audio = AudioMix.load(p, audio);
         warmupFrames = integer(p, "warmupFrames", warmupFrames, 0, 1000);
         maxSeconds = integer(p, "maxSeconds", maxSeconds, 0, 100000);
@@ -569,7 +571,7 @@ public final class AurenderMod implements ClientModInitializer {
         p.setProperty("shutter", Double.toString(shutter));
         p.setProperty("weighting", weighting);
         p.setProperty("customWeights", customWeights);
-        p.setProperty("blendingGamma", Double.toString(blendGamma));
+        p.setProperty("gamma", Double.toString(blendGamma));
         audio.store(p);
         p.setProperty("warmupFrames", Integer.toString(warmupFrames));
         p.setProperty("maxSeconds", Integer.toString(maxSeconds));

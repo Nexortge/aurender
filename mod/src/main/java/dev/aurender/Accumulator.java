@@ -11,7 +11,7 @@ import java.nio.ByteBuffer;
 
 /**
  * Float16 accumulation buffers ("slots", one per output frame being blended at the same time). Each subframe is copied once
- * ({@link #capture}), converted from sRGB to linear light (to the power 2.2 x gamma, see BlendPlan), scaled by its weight and added to every slot it counts in
+ * ({@link #capture}), converted from sRGB to linear light (to the power gamma, see BlendPlan), scaled by its weight and added to every slot it counts in
  * ({@link #addCaptured}); {@link #resolve} converts a slot's sum back to sRGB and draws it into the game framebuffer.
  */
 final class Accumulator {

@@ -15,7 +15,8 @@ import java.util.Locale;
  * the ones frame-blending tools offer (same shapes as f0e/blur's: equal, ascending, descending, pyramid, gaussian,
  * gaussian_sym, gaussian_reverse); "custom" is typed numbers, stretched to the n frames. Each subframe is raised to the power
  * gamma before it is summed and the sum back by its inverse, as in Interpolini (same number, same blend): 1 is a plain
- * average, higher keeps bright things bright; 2.2, the default, is the linear-light blend Aurender always had.
+ * average and the default (the player's choice, 2026-12-02, as in Interpolini), higher keeps bright things bright; 2.2 is
+ * the linear-light blend Aurender had before.
  *
  * <p>Before ticket 04 "subframes" meant the blended count n; {@link #drawnFromOld} and {@link #intensityFromOld} move such a
  * setting over to the same render.
@@ -38,8 +39,8 @@ final class BlendPlan {
     /** A name of {@link #WEIGHTINGS}, or {@link #CUSTOM}. */
     final String weighting;
     final double gamma;
-    /** The default gamma: the blend Aurender always had (sRGB to linear light). */
-    static final double GAMMA = 2.2;
+    /** The default gamma: a plain average, as Interpolini's default (2.2 is the linear-light blend Aurender had before). */
+    static final double GAMMA = 1.0;
 
     BlendPlan(int subframes, double intensity, String weighting) {
         this(subframes, intensity, weighting, null, GAMMA);
@@ -47,8 +48,8 @@ final class BlendPlan {
 
     /**
      * {@code subframes} drawn per output frame, {@code intensity} of the gap between frames blended, a named weighting or
-     * {@link #CUSTOM} with the typed {@code custom} numbers (unusable numbers blend equally), and gamma (2.2 = today's blend).
-     * Unusable values count as 1 subframe, intensity 1 and gamma 2.2.
+     * {@link #CUSTOM} with the typed {@code custom} numbers (unusable numbers blend equally), and gamma (1 = a plain average).
+     * Unusable values count as 1 subframe, intensity 1 and gamma 1.
      */
     BlendPlan(int subframes, double intensity, String weighting, String custom, double gamma) {
         perFrame = Math.max(1, subframes);
@@ -318,7 +319,7 @@ final class BlendPlan {
         return s.contains(".") ? s : s + ".0";
     }
 
-    /** The shader that adds a subframe, weighted, to the power gamma (2.2: exactly the shader Aurender always used). */
+    /** The shader that adds a subframe, weighted, to the power gamma (2.2: exactly the shader Aurender used before gamma). */
     static String shaderIn(double gamma) {
         return "uniform sampler2D tex; uniform float weight;\n"
                 + "void main() { vec3 c = texture2D(tex, gl_TexCoord[0].xy).rgb;\n"
