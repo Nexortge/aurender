@@ -294,11 +294,66 @@ final class Recording {
         return Math.max(0, Math.min(1, (t - frameT[i]) / span));
     }
 
-    /** Continuous game time (ticks completed + partial tick) at wall-clock time t. */
+    /** Continuous game time (ticks completed + partial tick) at wall-clock time t, on the smoothed clock (smoothGameTime). */
     double gameTimeAt(long t) {
+        if (smoothFrames != frameCount) {
+            smoothG = smoothGameTime(frameT, frameG, frameCount, CLOCK_WINDOW_NS);
+            smoothFrames = frameCount;
+        }
         int i = segment(t);
         double f = frac(i, t);
-        return frameG[i] + (frameG[i + 1] - frameG[i]) * f;
+        return smoothG[i] + (smoothG[i + 1] - smoothG[i]) * f;
+    }
+
+    /** How far either side the game's clock is smoothed over. */
+    static final long CLOCK_WINDOW_NS = 20_000_000L;
+
+    private double[] smoothG;
+    private int smoothFrames = -1;
+
+    /**
+     * The game's clock without its steps. The live timer moves on about once a millisecond and frames are recorded
+     * unevenly, so the recorded game time holds still, then jumps (a clump every ~2 ms). Everything between two ticks
+     * (a swing, other players, the hand's sway) moved in those clumps, and a blended frame showed it as a few sharp
+     * copies whatever the subframes. The real clock runs straight (20 ticks a second), so each frame's game time is
+     * read from a straight line fitted through the recorded ones within {@code windowNs} either side: the steps go,
+     * a real change of pace (the game falling behind after a stall) stays, a window away. Never runs backwards. The
+     * given array is left as it is.
+     */
+    static double[] smoothGameTime(long[] t, double[] g, int n, long windowNs) {
+        double[] out = new double[n];
+        if (n == 0) {
+            return out;
+        }
+        long t0 = t[0];
+        double g0 = g[0];
+        // running sums over the window [lo, hi) in seconds and ticks from the first frame (small numbers, exact enough)
+        double st = 0, sg = 0, stt = 0, stg = 0;
+        int lo = 0, hi = 0;
+        for (int i = 0; i < n; i++) {
+            while (hi < n && t[hi] - t[i] <= windowNs) {
+                double x = (t[hi] - t0) / 1e9, y = g[hi] - g0;
+                st += x; sg += y; stt += x * x; stg += x * y;
+                hi++;
+            }
+            while (t[i] - t[lo] > windowNs) {
+                double x = (t[lo] - t0) / 1e9, y = g[lo] - g0;
+                st -= x; sg -= y; stt -= x * x; stg -= x * y;
+                lo++;
+            }
+            int k = hi - lo;
+            double x = (t[i] - t0) / 1e9;
+            double var = k * stt - st * st;
+            double v;
+            if (k < 3 || var <= 1e-18) {
+                v = g[i];
+            } else {
+                double slope = (k * stg - st * sg) / var;
+                v = g0 + sg / k + slope * (x - st / k);
+            }
+            out[i] = i > 0 ? Math.max(out[i - 1], v) : v;
+        }
+        return out;
     }
 
     /**
@@ -408,14 +463,117 @@ final class Recording {
         return i >= 0 ? i : -1;
     }
 
+    /** No mouse report for longer than this: the camera was still, and stays still in between. */
+    static final long TURN_GAP_NS = 10_000_000L;
+
+    /** The camera angles per recorded frame, gliding between mouse reports (smoothTurns); made at the first use. */
+    private float[] turnYaw, turnPitch;
+    private int turnFrames = -1;
+
     float yawAt(long t) {
+        smoothed();
         int i = segment(t);
-        return (float) (frameYaw[i] + (frameYaw[i + 1] - frameYaw[i]) * frac(i, t));
+        return (float) (turnYaw[i] + (turnYaw[i + 1] - turnYaw[i]) * frac(i, t));
     }
 
     float pitchAt(long t) {
+        smoothed();
         int i = segment(t);
-        return (float) (framePitch[i] + (framePitch[i + 1] - framePitch[i]) * frac(i, t));
+        return (float) (turnPitch[i] + (turnPitch[i + 1] - turnPitch[i]) * frac(i, t));
+    }
+
+    private void smoothed() {
+        if (turnFrames != frameCount) {
+            float[][] s = smoothTurns(frameT, frameYaw, framePitch, frameCount, TURN_GAP_NS);
+            turnYaw = s[0];
+            turnPitch = s[1];
+            turnFrames = frameCount;
+        }
+    }
+
+    /** Mouse reports either side whose moments are evened out together (smoothTurns). */
+    static final int REPORT_WINDOW = 8;
+
+    /**
+     * The camera between mouse reports. The game records far more frames (~2,900 a second) than the mouse sends reports
+     * (~1,000), so the recorded angle holds still for a few frames, then jumps: a staircase, which a blended frame showed
+     * as a fixed number of sharp copies whatever the subframes. And the game notices each report at an uneven moment
+     * (0.2 to 1.7 ms apart for a mouse that sends one every ms), so even gliding from report to report the camera
+     * turned in bursts, 5-10x faster then slower, which showed as soft steps.
+     * <p>
+     * So each report (a frame where the yaw or the pitch changed) keeps its angle, its moment is evened out (a straight
+     * line through the moments of the REPORT_WINDOW reports either side, by report number: the mouse sends at a steady
+     * rate), and the camera glides from report to report. Reports further apart than {@code maxGapNs} mean the camera
+     * stood still: it stays still until just before the next one. Returns {yaw, pitch} per frame; the given arrays are
+     * left as they are.
+     */
+    static float[][] smoothTurns(long[] t, float[] yaw, float[] pitch, int n, long maxGapNs) {
+        float[] y = java.util.Arrays.copyOf(yaw, n), p = java.util.Arrays.copyOf(pitch, n);
+        if (n < 2) {
+            return new float[][]{y, p};
+        }
+        // the reports: the first frame, then every frame where the angle changed
+        int[] rep = new int[n];
+        int m = 0;
+        rep[m++] = 0;
+        for (int i = 1; i < n; i++) {
+            if (yaw[i] != yaw[i - 1] || pitch[i] != pitch[i - 1]) {
+                rep[m++] = i;
+            }
+        }
+        // runs of reports without a still stretch between them; within a run, the moments evened out
+        double[] when = new double[m];
+        int runStart = 0;
+        for (int r = 1; r <= m; r++) {
+            if (r < m && t[rep[r]] - t[rep[r - 1]] <= maxGapNs) {
+                continue;
+            }
+            evenOut(t, rep, runStart, r, when);
+            runStart = r;
+        }
+        // each frame: between two reports of a run, on the line between them; in a still stretch, held, gliding to the
+        // next report only over the last stretch before it (at most a report's time)
+        int r = 0;
+        for (int i = 0; i < n; i++) {
+            while (r + 1 < m && when[r + 1] <= t[i]) {
+                r++;
+            }
+            if (r + 1 >= m || t[i] < when[r]) {
+                y[i] = yaw[rep[r]];
+                p[i] = pitch[rep[r]];
+                continue;
+            }
+            double from = when[r], to = when[r + 1];
+            if (t[rep[r + 1]] - t[rep[r]] > maxGapNs) {
+                from = Math.max(from, to - 1_000_000L);
+            }
+            double f = to > from ? Math.max(0, Math.min(1, (t[i] - from) / (to - from))) : 1;
+            y[i] = (float) (yaw[rep[r]] + (yaw[rep[r + 1]] - yaw[rep[r]]) * f);
+            p[i] = (float) (pitch[rep[r]] + (pitch[rep[r + 1]] - pitch[rep[r]]) * f);
+        }
+        return new float[][]{y, p};
+    }
+
+    /** The moments of reports [a, b) evened out: a straight line by report number through those within REPORT_WINDOW. */
+    private static void evenOut(long[] t, int[] rep, int a, int b, double[] when) {
+        long base = t[rep[a]];
+        for (int r = a; r < b; r++) {
+            int lo = Math.max(a, r - REPORT_WINDOW), hi = Math.min(b - 1, r + REPORT_WINDOW);
+            int k = hi - lo + 1;
+            double v = t[rep[r]];
+            if (k >= 3) {
+                double sx = 0, sy = 0, sxx = 0, sxy = 0;
+                for (int q = lo; q <= hi; q++) {
+                    double x = q - r, w = t[rep[q]] - base;
+                    sx += x; sy += w; sxx += x * x; sxy += x * w;
+                }
+                double var = k * sxx - sx * sx;
+                if (var > 0) {
+                    v = base + (sy - (k * sxy - sx * sy) / var * sx) / k; // the line at x = 0 (report r)
+                }
+            }
+            when[r] = r > a ? Math.max(v, when[r - 1] + 1) : v;
+        }
     }
 
     PlayerState stateAt(int tick) {
