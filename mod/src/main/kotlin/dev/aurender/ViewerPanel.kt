@@ -295,8 +295,8 @@ internal object ViewerPanel {
                 Number("Intensity", v.shutter.toFloat(), 0f..Float.MAX_VALUE, 2, 0.05f) {
                     BlendPlan.usable(it.toDouble()).also { ok -> if (ok) AurenderMod.shutter = it.toDouble() }
                 }
-                Number("Gamma", v.gamma.toFloat(), 0f..Float.MAX_VALUE, 2, 0.05f) {
-                    BlendPlan.usable(it.toDouble()).also { ok -> if (ok) AurenderMod.blendGamma = it.toDouble() }
+                Number("Gamma", v.gamma.toFloat(), 0f..Float.MAX_VALUE, 2, 0.1f) {
+                    BlendPlan.usableGamma(it.toDouble()).also { ok -> if (ok) AurenderMod.blendGamma = it.toDouble() }
                 }
                 val weighting = BlendPlan.normalizeName(v.weighting)
                 Line("Weighting") {

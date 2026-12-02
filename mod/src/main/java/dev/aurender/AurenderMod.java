@@ -35,8 +35,8 @@ public final class AurenderMod implements ClientModInitializer {
     static String weighting = "equal";
     /** The player's own weighting numbers, like "1 2 4 2 1" (used when the weighting is custom). */
     static String customWeights = "1 2 4 2 1";
-    /** Gamma of the blend: subframes are summed to the power 2.2 x gamma (1 = the look Aurender always had). */
-    static double blendGamma = 1.0;
+    /** Gamma of the blend, on Interpolini's scale: 1 = plain average, 2.2 = the look Aurender always had (BlendPlan). */
+    static double blendGamma = BlendPlan.GAMMA;
     static int warmupFrames = 60;
     static boolean exportVideo = true;
     static boolean blend = true;
@@ -495,7 +495,9 @@ public final class AurenderMod implements ClientModInitializer {
         p.remove("subframes");
         weighting = BlendPlan.normalizeName(p.getProperty("weighting", weighting));
         customWeights = p.getProperty("customWeights", customWeights).trim();
-        blendGamma = positive(p, "blendGamma", blendGamma);
+        double g = decimal(p, "blendingGamma", blendGamma);
+        blendGamma = BlendPlan.usableGamma(g) ? g : blendGamma;
+        p.remove("blendGamma"); // the first ticket-04 build's scale (1 = 2.2), never released
         warmupFrames = integer(p, "warmupFrames", warmupFrames, 0, 1000);
         maxSeconds = integer(p, "maxSeconds", maxSeconds, 0, 100000);
         maxRecordMinutes = integer(p, "maxRecordMinutes", maxRecordMinutes, 0, 1440);
@@ -564,7 +566,7 @@ public final class AurenderMod implements ClientModInitializer {
         p.setProperty("shutter", Double.toString(shutter));
         p.setProperty("weighting", weighting);
         p.setProperty("customWeights", customWeights);
-        p.setProperty("blendGamma", Double.toString(blendGamma));
+        p.setProperty("blendingGamma", Double.toString(blendGamma));
         p.setProperty("warmupFrames", Integer.toString(warmupFrames));
         p.setProperty("maxSeconds", Integer.toString(maxSeconds));
         p.setProperty("maxRecordMinutes", Integer.toString(maxRecordMinutes));
@@ -777,7 +779,7 @@ public final class AurenderMod implements ClientModInitializer {
         }
     }
 
-    /** A value above 0 (an intensity, a gamma); anything else keeps the fallback. */
+    /** A value above 0 (an intensity); anything else keeps the fallback. */
     private static double positive(Properties p, String key, double fallback) {
         double v = decimal(p, key, fallback);
         return BlendPlan.usable(v) ? v : fallback;
