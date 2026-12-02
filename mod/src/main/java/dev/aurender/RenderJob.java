@@ -141,6 +141,8 @@ final class RenderJob {
             }
             // the sound tracks, volumes and mix, as in aurender.properties (trackMic=false, volumeMic=50, mixAudio=true, ...)
             AurenderMod.audio = AudioMix.load(p, AurenderMod.audio);
+            // the colour grade, as in aurender.properties (colorOn=true, colorBrightness=1.1, colorLut=warm.cube, ...)
+            AurenderMod.colour = ColourGrade.load(p, AurenderMod.colour);
             if (p.getProperty("width") != null && p.getProperty("height") != null) {
                 AurenderMod.renderWidth = intOr("width", 0, 0, ExportSettings.MAX_W) / 2 * 2;
                 AurenderMod.renderHeight = intOr("height", 0, 0, ExportSettings.MAX_H) / 2 * 2;

@@ -39,6 +39,8 @@ public final class AurenderMod implements ClientModInitializer {
     static double blendGamma = BlendPlan.GAMMA;
     /** Which sound tracks go into a video, at what volume, mixed or separate (the render panel's Audio section). */
     static AudioMix audio = AudioMix.DEFAULT;
+    /** The colour grade of a video: brightness, contrast, saturation, hue and a LUT (the render panel's Color section). */
+    static ColourGrade colour = ColourGrade.DEFAULT;
     static int warmupFrames = 60;
     static boolean exportVideo = true;
     static boolean blend = true;
@@ -503,6 +505,7 @@ public final class AurenderMod implements ClientModInitializer {
         p.remove("blendGamma"); // the first ticket-04 build's scale (1 = 2.2), never released
         p.remove("blendingGamma"); // 7baf66a, default 2.2
         audio = AudioMix.load(p, audio);
+        colour = ColourGrade.load(p, colour);
         warmupFrames = integer(p, "warmupFrames", warmupFrames, 0, 1000);
         maxSeconds = integer(p, "maxSeconds", maxSeconds, 0, 100000);
         maxRecordMinutes = integer(p, "maxRecordMinutes", maxRecordMinutes, 0, 1440);
@@ -573,6 +576,7 @@ public final class AurenderMod implements ClientModInitializer {
         p.setProperty("customWeights", customWeights);
         p.setProperty("gamma", Double.toString(blendGamma));
         audio.store(p);
+        colour.store(p);
         p.setProperty("warmupFrames", Integer.toString(warmupFrames));
         p.setProperty("maxSeconds", Integer.toString(maxSeconds));
         p.setProperty("maxRecordMinutes", Integer.toString(maxRecordMinutes));

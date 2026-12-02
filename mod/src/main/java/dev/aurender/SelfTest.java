@@ -26,6 +26,8 @@ final class SelfTest {
     /** Developer check: in the test world take an in-game screenshot (with the client's own crosshair), then quit. */
     private static final boolean SHOT = Boolean.getBoolean("aurender.shot");
     private static final boolean TWO_TAKES = Boolean.getBoolean("aurender.twotakes");
+    /** -Daurender.colourcheck=true: the colour pass on this GPU against the CPU's maths (ColourPass.gpuCheck), then quit. */
+    private static final boolean COLOURCHECK = Boolean.getBoolean("aurender.colourcheck");
     private final PvpBot bot = new PvpBot();
     /** The scripted live-look session (-Daurender.livelook=true), or null. */
     private final LiveLookScript script = LiveLookScript.enabled() ? new LiveLookScript() : null;
@@ -74,6 +76,15 @@ final class SelfTest {
         }
         switch (stage) {
             case MENU:
+                if (COLOURCHECK) {
+                    if (timer == 40) {
+                        for (String line : ColourPass.gpuCheck()) {
+                            AurenderMod.LOG.info("[colour] " + line);
+                        }
+                        mc.shutdown();
+                    }
+                    break;
+                }
                 boolean lobby = mc.theWorld != null && timer > 100;
                 if (lobby) {
                     // OneClient's PolyPlus lobby is a local world that it opens again as soon as it is left and the main
@@ -84,6 +95,8 @@ final class SelfTest {
                     AurenderMod.outputFps = Integer.getInteger("aurender.render.fps", 480);
                     AurenderMod.blend = Boolean.parseBoolean(System.getProperty("aurender.render.blend", "false"));
                     AurenderMod.maxSeconds = Integer.getInteger("aurender.render.seconds", 20);
+                    // colorOn=true, colorLut=... in selftest.properties: this render's colour grade
+                    AurenderMod.colour = ColourGrade.load(System.getProperties(), AurenderMod.colour);
                     AurenderMod.LOG.info("[render] rendering " + RENDERREC);
                     if (AurenderMod.captureLive) {
                         // -Daurender.diff=true too: compare this recording's saved live frames with the replay (A/B of a change)

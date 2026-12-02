@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
  * aurender/recordings/videos/  videos rendered from them
  * aurender/replays/files/      replays (short clips from the save-replay key)
  * aurender/replays/videos/     videos rendered from them
+ * aurender/luts/               .cube LUTs for the render panel's Color section
  * </pre>
  * Everything that needs one of these folders asks here instead of building the path itself.
  */
@@ -64,6 +65,11 @@ final class Library {
 
     static File logs() {
         return mkdirs(new File(root(), "logs"));
+    }
+
+    /** The .cube LUTs the render panel lists (CubeLut). */
+    static File luts() {
+        return mkdirs(new File(root(), "luts"));
     }
 
     static File files(Kind kind) {

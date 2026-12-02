@@ -57,6 +57,9 @@ final class Replay {
     private BlendPlan plan;
     /** The sound tracks, volumes and mix of the render, as they were when it started. */
     private AudioMix audio = AudioMix.DEFAULT;
+    /** The colour grade of the render being made, and its GPU pass (null: the grade changes nothing). */
+    private ColourGrade colourGrade = ColourGrade.DEFAULT;
+    private ColourPass colourPass;
     /** Next grid moment to draw, and whether the accumulators hold the frames after the last written one. */
     private long nextGrid;
     private boolean blendCarried;
@@ -278,6 +281,7 @@ final class Replay {
         blurDt = 0;
         outFps = AurenderMod.outputFps;
         audio = AurenderMod.audio;
+        colourGrade = AurenderMod.colour;
         int subframes = AurenderMod.blend ? Math.max(1, AurenderMod.subframes) : 1;
         boolean blending = AurenderMod.blend;
         if (!AurenderMod.blend && lukaMotionBlurOn() && outFps <= 120) {
@@ -1163,6 +1167,10 @@ final class Replay {
             }
             org.lwjgl.opengl.GL11.glGetError();
         }
+        if (colourPass != null && !dry) {
+            // the colour grade, on the finished frame (crosshair included) just before it is read back
+            colourPass.apply();
+        }
         int pendingGlError = org.lwjgl.opengl.GL11.glGetError();
         if (pendingGlError != 0 && rlog != null && pendingErrors++ < 3) {
             rlog.important("frame " + frameIndex + ": GL error " + pendingGlError + " was already pending before the frame was read back (raised while drawing or blending)");
@@ -1625,6 +1633,17 @@ final class Replay {
                     motionBlurPaused = true;
                     AurenderMod.LOG.info("[render] luka Motion Blur is off for this blended render (the blending is the blur); it comes back after");
                 }
+            }
+            try {
+                colourPass = ColourPass.forRender(w, h, colourGrade);
+            } catch (java.io.IOException e) {
+                AurenderMod.LOG.error("[render] the LUT could not be read: " + e.getMessage());
+                renderProblem = "The LUT could not be read: " + e.getMessage();
+                finish("error: the LUT could not be read");
+                return;
+            }
+            if (colourPass != null) {
+                AurenderMod.LOG.info("[render] colour: " + colourGrade);
             }
             if (blurDt > 0) {
                 setBlurClock(blurDt);
@@ -2568,6 +2587,10 @@ final class Replay {
         if (acc != null) {
             acc.delete();
             acc = null;
+        }
+        if (colourPass != null) {
+            colourPass.delete();
+            colourPass = null;
         }
         deleteRenderTarget();
         if (savedFboEnable != null) {

@@ -61,8 +61,8 @@ import java.io.File
 import kotlin.math.roundToInt
 
 /**
- * The render panel on the right of the viewer, in the player's OneConfig theme: sections that fold (Blending with an
- * on/off switch, Audio, Look, Output) and Render at the bottom, which turns into the render's progress and then its outcome.
+ * The render panel on the right of the viewer, in the player's OneConfig theme: sections that fold (Blending and Color
+ * with an on/off switch, Audio, Look, Output) and Render at the bottom, which turns into the render's progress and then its outcome.
  * The space left of it is empty: the picture shows through there (ViewerFrame). Tab hides it; Esc opens the viewer
  * menu (Options, Game menu, Close replay). The values are the export settings in AurenderMod, as the old render menu
  * had them (session only, except the hide switches, "use recorded settings" and the encoder row, which are saved).
@@ -73,6 +73,7 @@ internal object ViewerPanel {
     /** The large-render check's lines while it is open, else null. */
     private var bigRender by mutableStateOf<List<String>?>(null)
     private var blendingOpen by mutableStateOf(true)
+    private var colourOpen by mutableStateOf(true)
     private var audioOpen by mutableStateOf(true)
     private var lookOpen by mutableStateOf(false)
     private var outputOpen by mutableStateOf(true)
@@ -84,17 +85,18 @@ internal object ViewerPanel {
     private class Exports(
         val fps: Int, val blend: Boolean, val subframes: Int, val shutter: Double, val weighting: String,
         val customWeights: String, val gamma: Double, val width: Int, val height: Int, val png: Boolean, val encoderArgs: String, val recorded: Boolean,
-        val hides: Map<String, Boolean>, val audio: AudioMix,
+        val hides: Map<String, Boolean>, val audio: AudioMix, val colour: ColourGrade,
     ) {
         override fun equals(other: Any?) = other is Exports && fields() == other.fields()
         override fun hashCode() = fields().hashCode()
-        private fun fields() = listOf(fps, blend, subframes, shutter, weighting, customWeights, gamma, width, height, png, encoderArgs, recorded, hides, audio)
+        private fun fields() = listOf(fps, blend, subframes, shutter, weighting, customWeights, gamma, width, height, png, encoderArgs, recorded, hides, audio, colour)
 
         companion object {
             fun now() = Exports(
                 AurenderMod.outputFps, AurenderMod.blend, AurenderMod.subframes, AurenderMod.shutter, AurenderMod.weighting,
                 AurenderMod.customWeights, AurenderMod.blendGamma, AurenderMod.renderWidth, AurenderMod.renderHeight, AurenderMod.outputPng, AurenderMod.encoderArgs,
                 AurenderMod.useRecordedSettings, AurenderMod.HIDE_SETTINGS.associateWith { AurenderMod.hide(it) }, AurenderMod.audio,
+                AurenderMod.colour,
             )
         }
     }
@@ -214,6 +216,7 @@ internal object ViewerPanel {
                     ScrollContainer(rememberScrollState(), Modifier.weight(1f).fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth()) {
                             Blending()
+                            Colour()
                             Audio()
                             Look()
                             Output()
@@ -240,13 +243,18 @@ internal object ViewerPanel {
     fun poll() {
         val now = outsideState()
         val exports = Exports.now()
-        if (now != seen || exports != v) {
+        val lutFiles = CubeLut.list(Library.luts())
+        if (now != seen || exports != v || lutFiles != luts) {
             Snapshot.withMutableSnapshot {
                 seen = now
                 v = exports
+                luts = lutFiles
             }
         }
     }
+
+    /** The .cube files in the LUT folder, as [poll] last saw them (a file dropped in shows up within a moment). */
+    private var luts by mutableStateOf<List<String>>(emptyList())
 
     /**
      * Every frame of the viewer: tells Compose about values changed since the last one (a click in the panel, a key in
@@ -389,6 +397,52 @@ internal object ViewerPanel {
         Text("%,d %s blended".format(n, if (n == 1) "frame" else "frames"), color = theme.textColorSecondary,
             legacyFormatting = false)
     }
+
+    /** A typed number as the box shows it (1.1, not the 1.100000023841858 a float becomes as a double). */
+    private fun typed(f: Float): Double = f.toString().toDouble()
+
+    /** Brightness, contrast, saturation, hue, then a LUT from the LUT folder mixed in by strength (ColourGrade). */
+    @Composable
+    private fun Colour() {
+        val c = v.colour
+        Section("Color", colourOpen, { colourOpen = !colourOpen }, c.on(), {
+            AurenderMod.colour = AurenderMod.colour.withOn(it)
+            changed()
+        }) {
+            Factor("Brightness", c.brightness()) { g, x -> g.withBrightness(x) }
+            Factor("Contrast", c.contrast()) { g, x -> g.withContrast(x) }
+            Factor("Saturation", c.saturation()) { g, x -> g.withSaturation(x) }
+            Line("Hue") {
+                NumberBox("Hue", c.hue().toFloat(), -Float.MAX_VALUE..Float.MAX_VALUE, 0, 1f, "°") {
+                    ColourGrade.usableHue(typed(it)).also { ok -> if (ok) AurenderMod.colour = AurenderMod.colour.withHue(typed(it)) }
+                }
+            }
+            // a picked LUT that is no longer in the folder stays listed, so the box shows it (the render then says it's missing)
+            val options = listOf("") + luts + (if (c.lut().isEmpty() || c.lut() in luts) emptyList() else listOf(c.lut()))
+            Line("LUT") {
+                Select(c.lut(), options, {
+                    AurenderMod.colour = AurenderMod.colour.withLut(it)
+                    changed()
+                }, Modifier.width(150.dp), label = { if (it.isEmpty()) "None" else it.replace(cubeEnd, "") })
+            }
+            TextButton("Open folder", onClick = { Library.openFolder(Library.luts()) }, modifier = Modifier.fillMaxWidth())
+            Line("LUT strength") {
+                NumberBox("lutStrength", c.lutStrength().toFloat(), -1f..Float.MAX_VALUE, 0, 5f, "%") {
+                    ColourGrade.usableFactor(typed(it)).also { ok -> if (ok) AurenderMod.colour = AurenderMod.colour.withLutStrength(typed(it)) }
+                }
+            }
+        }
+    }
+
+    /** A colour factor (1 = unchanged, 0 and up): the box goes below 0 so that a negative is refused rather than turned into 0. */
+    @Composable
+    private fun Factor(label: String, value: Double, with: (ColourGrade, Double) -> ColourGrade) {
+        Number(label, value.toFloat(), -1f..Float.MAX_VALUE, 2, 0.05f) {
+            ColourGrade.usableFactor(typed(it)).also { ok -> if (ok) AurenderMod.colour = with(AurenderMod.colour, typed(it)) }
+        }
+    }
+
+    private val cubeEnd = Regex("(?i)\\.cube$")
 
     /** Per sound track: in the video or not, and its volume (no upper limit); then one mixed track or one per sound track. */
     @Composable
