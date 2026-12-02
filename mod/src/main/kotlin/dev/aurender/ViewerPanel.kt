@@ -62,7 +62,7 @@ import kotlin.math.roundToInt
 
 /**
  * The render panel on the right of the viewer, in the player's OneConfig theme: sections that fold (Blending and Color
- * with an on/off switch, Audio, Look, Output) and Render at the bottom, which turns into the render's progress and then its outcome.
+ * with an on/off switch, Audio, Look, Output, Preview) and Render at the bottom, which turns into the render's progress and then its outcome.
  * The space left of it is empty: the picture shows through there (ViewerFrame). Tab hides it; Esc opens the viewer
  * menu (Options, Game menu, Close replay). The values are the export settings in AurenderMod, as the old render menu
  * had them (session only, except the hide switches, "use recorded settings" and the encoder row, which are saved).
@@ -77,6 +77,7 @@ internal object ViewerPanel {
     private var audioOpen by mutableStateOf(true)
     private var lookOpen by mutableStateOf(false)
     private var outputOpen by mutableStateOf(true)
+    private var previewOpen by mutableStateOf(true)
     /**
      * The export settings as the panel shows them: a copy in Compose state of the values in AurenderMod (outside
      * Compose), taken again after every change made here and by [poll]. The panel reads only this copy, so Compose knows
@@ -209,23 +210,29 @@ internal object ViewerPanel {
         Column(modifier.background(theme.pageBackground).padding(gutter)) {
             when {
                 r == null -> {}
-                rendering -> Progress(r)
+                rendering && !r.applyingPreview() -> Progress(r)
                 r.renderedTo() != null -> Saved(r, r.renderedTo()!!)
                 r.renderStopped() != null -> Stopped(r, r.renderStopped()!!)
                 else -> {
                     ScrollContainer(rememberScrollState(), Modifier.weight(1f).fillMaxWidth()) {
                         Column(Modifier.fillMaxWidth()) {
-                            Blending()
-                            Colour()
-                            Audio()
-                            Look()
-                            Output()
+                            // while Apply runs, only it: a change now would not be in the frame it makes
+                            if (!rendering) {
+                                Blending()
+                                Colour()
+                                Audio()
+                                Look()
+                                Output()
+                            }
+                            Preview(r)
                         }
                     }
-                    Spacer(Modifier.height(gutter))
-                    val range = r.rangeLabel()
-                    TextButton(if (range == null) "Render" else "Render $range", onClick = { render(r) },
-                        style = ControlStyle.Primary, modifier = Modifier.fillMaxWidth())
+                    if (!rendering) {
+                        Spacer(Modifier.height(gutter))
+                        val range = r.rangeLabel()
+                        TextButton(if (range == null) "Render" else "Render $range", onClick = { render(r) },
+                            style = ControlStyle.Primary, modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
         }
@@ -271,7 +278,7 @@ internal object ViewerPanel {
         return listOf(
             r, r?.isPreview, r?.rendering(), r?.renderedTo(), r?.renderStopped(), r?.rangeLabel(),
             r?.let { (it.jobProgress() * 100).roundToInt() }, r?.let { it.renderSecondsLeft().roundToInt() },
-            Encoders.autoArgsIfKnown(),
+            Encoders.autoArgsIfKnown(), r?.applyingPreview(), PreviewFrame.ready(), PreviewFrame.showsResult(), PreviewFrame.frame(),
         )
     }
 
@@ -559,6 +566,33 @@ internal object ViewerPanel {
                 typed = own
                 changed()
             })
+        }
+    }
+
+    /**
+     * Apply makes the video frame at the viewer's spot and shows it in place of the picture (the viewer pauses first);
+     * only Apply makes it again. Original / Result flips between the live picture and that frame.
+     */
+    @Composable
+    private fun Preview(r: Replay) {
+        seen.let { } // read, so this is drawn again when Apply's render starts and ends (poll)
+        Section("Preview", previewOpen, { previewOpen = !previewOpen }) {
+            if (r.applyingPreview()) {
+                ProgressBar(null, Modifier.fillMaxWidth())
+                TextButton("Cancel", onClick = { r.cancelRender() }, style = ControlStyle.Danger, modifier = Modifier.fillMaxWidth())
+            } else {
+                TextButton("Apply", onClick = {
+                    AurenderMod.nextTick { if (Replay.active === r && r.isPreview) r.applyPreview() }
+                }, modifier = Modifier.fillMaxWidth())
+                if (PreviewFrame.ready()) {
+                    Line("Show") {
+                        Select(PreviewFrame.showsResult(), listOf(false, true), {
+                            PreviewFrame.showResult(it)
+                            poll()
+                        }, Modifier.width(150.dp), label = { if (it) "Result" else "Original" })
+                    }
+                }
+            }
         }
     }
 

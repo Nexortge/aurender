@@ -507,7 +507,8 @@ final class Replay {
 
         // a take can start long after joining: the packets before it are applied at once, and only the last few
         // ticks before the first frame are run (enough for entities to finish gliding to their positions)
-        long startRef = diffMode ? rec.startTime() : preview ? (pendingSeekT >= 0 ? (long) pendingSeekT : rec.startTime()) : rangeStartT;
+        long startRef = diffMode ? rec.startTime() : preview ? (pendingSeekT >= 0 ? (long) pendingSeekT : rec.startTime())
+                : previewPlan != null ? rec.startTime() + previewPlan.firstMomentNs : rangeStartT;
         int firstTick = (int) Math.floor(rec.gameTimeAt(startRef));
         // packets older than this are applied at once; the last stretch is replayed tick by tick so that effects
         // from just before the take (hurt animations, knockback, particles) play out and fade as they did live
@@ -1121,7 +1122,7 @@ final class Replay {
         FrameGrid grid = renderGrid();
         long tEnd = grid.start(frameIndex + 1);
         boolean capped = AurenderMod.maxSeconds > 0 && frameIndex * frameDur >= AurenderMod.maxSeconds * 1e9;
-        if (!grid.fits(frameIndex, rangeEndT) || capped) {
+        if (previewPlan != null ? frameIndex > previewPlan.frame : !grid.fits(frameIndex, rangeEndT) || capped) {
             finish("finished");
             return;
         }
@@ -1287,6 +1288,9 @@ final class Replay {
             tCur += (now - lastReal);
         }
         lastReal = now;
+        if (PreviewFrame.ready() && (!paused || tCur != PreviewFrame.at())) {
+            PreviewFrame.clear(); // played or moved: back to the live picture
+        }
         if (loopRange && range.isSet() && tCur >= rangeEndT) {
             seekRel(inNs());
             return;
@@ -1401,6 +1405,9 @@ final class Replay {
             return;
         }
         double t = rec.startTime() + Math.max(0, Math.min(totalNs() - 1, ns));
+        if (t != tCur) {
+            PreviewFrame.clear(); // now, not after a re-join: the live picture comes back at once
+        }
         if (t >= tCur) {
             tCur = t;
         } else {
@@ -1469,6 +1476,7 @@ final class Replay {
     }
 
     void restartPreview() {
+        PreviewFrame.clear();
         restart(true);
     }
 
@@ -1490,6 +1498,43 @@ final class Replay {
         readRenderSettings();
         uncap();
         restart(false);
+    }
+
+    /** While Apply's render runs: which frames it draws (ticket 07); null otherwise. */
+    private PreviewPlan previewPlan;
+
+    /**
+     * Apply (ticket 07): the video frame at the viewer's spot, made through the render path with the current export
+     * settings (subframes, blend, colour, output size) and shown in place of the picture (PreviewFrame). The viewer
+     * pauses; the paused picture stays on screen meanwhile; then the viewer is back at the same spot, paused.
+     */
+    void applyPreview() {
+        if (!preview || !running || finished) {
+            return;
+        }
+        paused = true;
+        PreviewFrame.hold(mc.getFramebuffer());
+        readRenderSettings();
+        previewPlan = PreviewPlan.at(posNs(), totalNs(), range.isSet(), inNs(), outNs(), outFps, plan);
+        AurenderMod.LOG.info("[preview] " + previewPlan);
+        // the render counts its frames from the preview's anchor (the in point, or the start outside the cut)
+        rangeStartT = rec.startTime() + previewPlan.anchorNs;
+        if (!previewPlan.inCut) {
+            rangeEndT = rec.endTime();
+        }
+        renderFromViewer = true;
+        viewerT = tCur;
+        viewerPaused = true;
+        renderedTo = null;
+        renderStopped = null;
+        renderSerial++;
+        uncap();
+        restart(false);
+    }
+
+    /** True while Apply's render runs. */
+    boolean applyingPreview() {
+        return previewPlan != null;
     }
 
     /** A render started from the viewer goes back to the viewer afterwards, at the spot and pause state it was started from. */
@@ -1649,7 +1694,9 @@ final class Replay {
                 setBlurClock(blurDt);
                 AurenderMod.LOG.info("[render] luka Motion Blur runs on every frame as if the game ran at " + outFps + " fps (same strength and mode as in game)");
             }
-            if (AurenderMod.exportVideo) {
+            if (previewPlan != null) {
+                sink = new PreviewSink(w, h);
+            } else if (AurenderMod.exportVideo) {
                 if (AurenderMod.outputPng) {
                     File dir = new File(outFile.getParentFile(), outFile.getName().replaceAll("\\.mp4$", "") + "-frames");
                     sink = new PngSink(dir, w, h, outFps);
@@ -1712,8 +1759,9 @@ final class Replay {
         }
         try {
             String base = outFile.getName().replaceAll("\\.mp4$", "");
-            rlog = new FileLog(new File(Library.logs(), "render-" + base + ".log"));
-            rlog.important("Aurender render log for " + recFile.getName());
+            rlog = new FileLog(new File(Library.logs(), (previewPlan != null ? "preview-" : "render-") + base + ".log"));
+            rlog.important("Aurender " + (previewPlan != null ? "preview" : "render") + " log for " + recFile.getName()
+                    + (previewPlan != null ? ": " + previewPlan : ""));
             for (String l : RenderDiag.environment(rec).split("\n")) {
                 rlog.line(l);
             }
@@ -1725,6 +1773,9 @@ final class Replay {
             createRenderTarget();
         } catch (Throwable t) {
             AurenderMod.LOG.error("Could not open the render log", t);
+        }
+        if (previewPlan != null) {
+            frameIndex = previewPlan.firstFrame; // the frames before it are not needed (see PreviewPlan)
         }
         lastProgressNs = System.nanoTime();
         cameraKick = 2;
@@ -2573,7 +2624,7 @@ final class Replay {
         }
         if (sink != null) {
             sink.close();
-            if ("cancelled".equals(why)) {
+            if ("cancelled".equals(why) && !(sink instanceof PreviewSink)) {
                 // the player stopped it: the part made so far is not kept
                 ClipFiles.deleteOutput(outFile, sink instanceof PngSink);
             } else if (sink instanceof FfmpegSink) {
@@ -2622,10 +2673,30 @@ final class Replay {
     /** A render from the viewer ended: back to the viewer where it was started, paused there, with the outcome in the panel. */
     private void backToViewer(String why) {
         boolean made = why.startsWith("finished") && frameIndex > 0;
+        PreviewPlan shown = previewPlan;
+        byte[] previewPx = null;
+        int pw = 0, ph = 0;
+        if (shown != null) {
+            made = why.startsWith("finished") && frameIndex > shown.frame && sink instanceof PreviewSink && ((PreviewSink) sink).last() != null;
+            if (made) {
+                previewPx = ((PreviewSink) sink).last();
+                pw = ((PreviewSink) sink).width();
+                ph = ((PreviewSink) sink).height();
+            }
+        }
         endRender(why);
         lastFinish = why;
-        AurenderMod.LOG.info("Render " + why + " after " + frameIndex + " frames, back to the viewer");
-        if (made) {
+        AurenderMod.LOG.info((shown != null ? "Preview " : "Render ") + why + " after " + frameIndex + " frames, back to the viewer");
+        if (shown != null) {
+            previewPlan = null;
+            applyRange(); // the preview's render counted from its own anchor
+            if (made) {
+                PreviewFrame.show(previewPx, pw, ph, viewerT, shown.frame, shown.inCut);
+            } else {
+                PreviewFrame.clear();
+                renderStopped = "cancelled".equals(why) ? null : renderProblem != null ? renderProblem : "The preview stopped: " + why;
+            }
+        } else if (made) {
             renderedTo = AurenderMod.outputPng
                     ? new File(outFile.getParentFile(), outFile.getName().replaceAll("\\.mp4$", "") + "-frames") : outFile;
         } else {
@@ -2651,6 +2722,7 @@ final class Replay {
         endRender(why);
         finished = true;
         active = null;
+        PreviewFrame.clear();
         ViewerFrame.release();
         if (screen != null) {
             screen.disposeRetainedScene();

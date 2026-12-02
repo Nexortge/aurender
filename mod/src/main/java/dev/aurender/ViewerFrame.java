@@ -115,7 +115,10 @@ public final class ViewerFrame {
             int scale = guiScale(mc, w, h);
             int top = ViewerTimeline.STRIP * scale;
             int right = Math.round(w * panelStart);
-            fit(game.framebufferWidth, game.framebufferHeight, 0, top, right, h, pictureRect);
+            // the preview (ticket 07) in place of the live picture: the finished frame, or the paused one while it is made
+            boolean previewShown = PreviewFrame.replacesPicture();
+            fit(previewShown ? PreviewFrame.width() : game.framebufferWidth, previewShown ? PreviewFrame.height() : game.framebufferHeight,
+                    0, top, right, h, pictureRect);
 
             GlStateManager.matrixMode(GL11.GL_PROJECTION);
             GlStateManager.pushMatrix();
@@ -129,7 +132,11 @@ public final class ViewerFrame {
                 GlStateManager.disableDepth();
                 GlStateManager.disableLighting();
                 GlStateManager.disableFog();
-                drawPicture(game, pictureRect);
+                if (previewShown) {
+                    PreviewFrame.draw(pictureRect[0], pictureRect[1], pictureRect[2], pictureRect[3]);
+                } else {
+                    drawPicture(game, pictureRect);
+                }
 
                 // the timeline, in the window's own GUI units
                 GlStateManager.loadIdentity();

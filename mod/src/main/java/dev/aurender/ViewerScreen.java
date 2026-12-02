@@ -82,7 +82,13 @@ final class ViewerScreen extends OneConfigComposeScreen {
             ViewerPanel.poll();
         }
         if (!ViewerFrame.framing()) {
-            // full-window picture (no game framebuffers): the timeline over it in the screen's own units
+            // full-window picture (no game framebuffers): the preview over it, then the timeline, in the screen's own units
+            if (PreviewFrame.replacesPicture()) {
+                int[] box = new int[4];
+                ViewerFrame.fit(PreviewFrame.width(), PreviewFrame.height(), 0, 0, width, height, box);
+                drawRect(0, 0, width, height, 0xFF000000);
+                PreviewFrame.draw(box[0], box[1], box[2], box[3]);
+            }
             timeline.draw(mc, width, mouseX, mouseY);
         }
         super.drawScreen(mouseX, mouseY, partialTicks);

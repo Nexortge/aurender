@@ -414,6 +414,10 @@ final class SelfTest {
 
     /** Viewer check on wall-clock time, since no client ticks run while the viewer is paused or a menu is open. */
     private void viewerCheck() {
+        if (VIEWREC != null && stage == Stage.VIEWING && Integer.getInteger("aurender.previewcheck") != null) {
+            previewCheck();
+            return;
+        }
         // -Daurender.viewrender=<s>: after that many seconds in the viewer, press Render there (the render rejoins the world,
         // unlike a render started from the main menu); the game quits once the render is over and the viewer is back
         if (VIEWREC != null && stage == Stage.VIEWING && Integer.getInteger("aurender.viewrender") != null) {
@@ -459,6 +463,141 @@ final class SelfTest {
             finishedView = true;
             Replay.abort();
             mc.shutdown();
+        }
+    }
+
+    private int previewStep;
+    private double previewNext;
+    private byte[] preview0, preview10;
+    private long previewFrame0 = -1, previewFrame10 = -1;
+
+    /**
+     * Ticket 07 (-Daurender.previewcheck=<s>, with viewrec): after that many seconds in the viewer, an in point on the
+     * next frame and Apply there (video frame 0), then 10 frames on and Apply again (frame 10); then the same cut is
+     * rendered as PNG images and both previews are compared with the video's frames, byte for byte. Blended (8 subframes
+     * at intensity 1.5, so frames overlap) and colour-graded. Screenshots of the viewer with the result and the original.
+     */
+    private void previewCheck() {
+        if (viewStart == 0) {
+            viewStart = System.nanoTime();
+        }
+        double sec = (System.nanoTime() - viewStart) / 1e9;
+        Replay r = Replay.active;
+        File shots = new File(mc.mcDataDir, "screenshots");
+        if (r == null) {
+            AurenderMod.LOG.info("[preview] FAIL: the replay closed at step " + previewStep);
+            mc.shutdown();
+            return;
+        }
+        if (sec < previewNext) {
+            return;
+        }
+        switch (previewStep) {
+            case 0:
+                if (sec > Integer.getInteger("aurender.previewcheck") && r.isPreview() && !r.rendering()) {
+                    AurenderMod.outputFps = 60;
+                    AurenderMod.blend = true;
+                    AurenderMod.subframes = 8;
+                    AurenderMod.shutter = 1.5;
+                    AurenderMod.colour = ColourGrade.DEFAULT.withOn(true).withBrightness(1.15).withSaturation(1.3);
+                    r.stepFrame(1);
+                    r.setRange(r.posNs(), r.posNs() + 1_000_000_000L);
+                    AurenderMod.LOG.info("[preview] in point at " + r.posNs() / 1e9 + " s, Apply");
+                    r.applyPreview();
+                    previewStep++;
+                }
+                break;
+            case 1:
+            case 3:
+                if (r.isPreview() && !r.applyingPreview() && (PreviewFrame.ready() || r.renderStopped() != null)) {
+                    boolean first = previewStep == 1;
+                    if (!PreviewFrame.ready()) {
+                        AurenderMod.LOG.info("[preview] FAIL: Apply stopped: " + r.renderStopped());
+                        Replay.abort();
+                        mc.shutdown();
+                        return;
+                    }
+                    AurenderMod.LOG.info("[preview] ready: frame " + PreviewFrame.frame() + " (in the cut " + PreviewFrame.inCut() + "), "
+                            + PreviewFrame.width() + "x" + PreviewFrame.height() + ", viewer at " + r.posNs() / 1e9 + " s, paused " + r.isPaused());
+                    if (first) {
+                        preview0 = PreviewFrame.pixels();
+                        previewFrame0 = PreviewFrame.frame();
+                    } else {
+                        preview10 = PreviewFrame.pixels();
+                        previewFrame10 = PreviewFrame.frame();
+                        ViewerFrame.shoot(new File(shots, "aurender-preview-result.png"));
+                    }
+                    previewStep++;
+                    previewNext = sec + 2; // the viewer back running, at the spot
+                }
+                break;
+            case 2:
+                AurenderMod.LOG.info("[preview] still there after 2 s: " + PreviewFrame.ready() + "; 10 frames on, Apply");
+                for (int i = 0; i < 10; i++) {
+                    r.stepFrame(1);
+                }
+                r.applyPreview();
+                previewStep++;
+                break;
+            case 4:
+                PreviewFrame.showResult(false);
+                ViewerFrame.shoot(new File(shots, "aurender-preview-original.png"));
+                previewStep++;
+                previewNext = sec + 1;
+                break;
+            case 5:
+                AurenderMod.outputPng = true;
+                AurenderMod.LOG.info("[preview] rendering the cut as PNG images");
+                r.startRender();
+                previewStep++;
+                break;
+            case 6:
+                if (backFromRender(r)) {
+                    File dir = r.renderedTo();
+                    comparePreview(dir, previewFrame0, preview0);
+                    comparePreview(dir, previewFrame10, preview10);
+                    previewStep++;
+                    Replay.abort();
+                    mc.shutdown();
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    /** The preview's bytes (GL rows, bottom-up RGB) against the video's frame {@code k} (k + 1 in the PNG names). */
+    private static void comparePreview(File dir, long k, byte[] px) {
+        if (dir == null || px == null || k < 0) {
+            AurenderMod.LOG.info("[preview] FAIL: nothing to compare (images " + dir + ", frame " + k + ")");
+            return;
+        }
+        try {
+            java.awt.image.BufferedImage img = javax.imageio.ImageIO.read(new File(dir, String.format("%06d.png", k + 1)));
+            int w = img.getWidth(), h = img.getHeight();
+            if ((long) w * h * 3 != px.length) {
+                AurenderMod.LOG.info("[preview] FAIL: frame " + k + " is " + w + "x" + h + ", the preview has " + px.length / 3 + " pixels");
+                return;
+            }
+            long differ = 0, sum = 0;
+            int max = 0;
+            for (int y = 0; y < h; y++) {
+                for (int x = 0; x < w; x++) {
+                    int rgb = img.getRGB(x, y);
+                    int o = ((h - 1 - y) * w + x) * 3;
+                    int d = Math.max(Math.abs((rgb >> 16 & 255) - (px[o] & 255)),
+                            Math.max(Math.abs((rgb >> 8 & 255) - (px[o + 1] & 255)), Math.abs((rgb & 255) - (px[o + 2] & 255))));
+                    if (d > 0) {
+                        differ++;
+                        sum += d;
+                        max = Math.max(max, d);
+                    }
+                }
+            }
+            AurenderMod.LOG.info("[preview] " + (differ == 0 ? "ok" : "FAIL") + ": preview of frame " + k + " against the video's frame: "
+                    + differ + " of " + (long) w * h + " pixels differ, by at most " + max + (differ > 0 ? String.format(", %.2f on average", sum / (double) differ) : ""));
+        } catch (Exception e) {
+            AurenderMod.LOG.info("[preview] FAIL: could not read frame " + k + ": " + e);
         }
     }
 
