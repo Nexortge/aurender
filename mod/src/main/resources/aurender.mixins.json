@@ -35,6 +35,7 @@
     "GuiOptionSliderAccessor",
     "GuiNewChatAccessor",
     "ChatCompactClockMixin",
+    "SoundManagerMixin",
     "ViewerFrameMixin"
   ],
   "injectors": {

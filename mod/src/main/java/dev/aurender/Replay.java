@@ -44,6 +44,8 @@ final class Replay {
 
     /** Ticks before the first recorded frame that are replayed one by one. */
     private static final int PREROLL_TICKS = 100;
+    /** More ticks than this (half a second) in one frame is a fast-forward, not a slow frame: those play silently. */
+    private static final int CATCH_UP_TICKS = 10;
 
     private static final String[] TIMER_FIELD = {"timer", "field_71428_T"};
 
@@ -512,8 +514,13 @@ final class Replay {
             screen = new ViewerScreen(); // one per replay: a seek back re-joins, the panel and timeline stay as they were
         }
         mc.displayGuiScreen(screen);
-        // the world as it was: login, chunks, spawns
-        processPacketsByTick(cut);
+        // the world as it was: login, chunks, spawns (without the sounds of everything before, all at once)
+        CatchUpMute.set(true);
+        try {
+            processPacketsByTick(cut);
+        } finally {
+            CatchUpMute.set(false);
+        }
         AurenderMod.LOG.info("Replay started: " + rec.frameCount + " frames, " + rec.packets.size()
                 + " packets, output " + outFile);
     }
@@ -2088,6 +2095,17 @@ final class Replay {
         shownT = t;
         double g = rec.gameTimeAt(t);
         int target = (int) Math.floor(g);
+        if (target - ticksRun > CATCH_UP_TICKS) {
+            // fast-forwarding (the ticks before the first frame, a jump): only the last tick is heard
+            CatchUpMute.set(true);
+            try {
+                while (ticksRun < target - 1) {
+                    tickOnce();
+                }
+            } finally {
+                CatchUpMute.set(false);
+            }
+        }
         while (ticksRun < target) {
             tickOnce();
         }
