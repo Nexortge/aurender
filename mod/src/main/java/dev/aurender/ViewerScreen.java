@@ -113,6 +113,7 @@ final class ViewerScreen extends OneConfigComposeScreen {
         }
         boolean overPanel = ViewerFrame.overPanel(ex);
         if (!overPanel && button == 0 && down && timeline.press(g[0], g[1])) {
+            ViewerPanel.dropFocus(); // a click on the bar is outside any box too
             return;
         }
         if (!overPanel && wheel != 0 && timeline.onBar(g[0], g[1])) {

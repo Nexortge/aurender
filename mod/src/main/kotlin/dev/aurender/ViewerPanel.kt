@@ -5,7 +5,6 @@ package dev.aurender
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,8 +28,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusManager
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -125,6 +129,21 @@ internal object ViewerPanel {
     /** Marks a box: while it (or anything in it) has the focus, [typing] is true. */
     private fun Modifier.typingBox(name: String): Modifier = onFocusChanged {
         if (it.hasFocus) typingIn.add(name) else typingIn.remove(name)
+    }.onGloballyPositioned { boxAt[name] = it.boundsInRoot() }
+
+    /** Where each box is on the screen (root coordinates), so a click can tell whether it landed in the one being typed in. */
+    private val boxAt = HashMap<String, Rect>()
+
+    /** The panel's focus manager, for [dropFocus]. */
+    private var focusManager: FocusManager? = null
+
+    /** True when [at] is inside the box being typed in. */
+    private fun inTypingBox(at: Offset): Boolean = typingIn.any { boxAt[it]?.contains(at) == true }
+
+    /** A click outside the panel's Compose content (the timeline bar): the box being typed in lets go of the keyboard. */
+    @JvmStatic
+    fun dropFocus() {
+        if (typingIn.isNotEmpty()) focusManager?.clearFocus()
     }
 
     /** Esc: closes the menu or the large-render check when one is open; false when none was. */
@@ -153,12 +172,12 @@ internal object ViewerPanel {
     @Composable
     fun Content() {
         val focus = LocalFocusManager.current
-        // a click that nothing took (the picture, the panel's empty space) takes the keyboard from the box that has it
+        focusManager = focus
+        // any click outside the box being typed in takes the keyboard from it, seen before the control under it acts
         Row(Modifier.fillMaxSize().pointerInput(Unit) {
             awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                val up = waitForUpOrCancellation()
-                if (up != null && !up.isConsumed) focus.clearFocus()
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (typingIn.isNotEmpty() && !inTypingBox(down.position)) focus.clearFocus()
             }
         }) {
             Spacer(Modifier.weight(1f).fillMaxHeight())
