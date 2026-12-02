@@ -1816,7 +1816,7 @@ final class Replay {
         boolean enough = dryLeft <= 0 && ms >= SETTLE_MIN_MS;
         if ((enough && chunksReady && (skins || ms >= SKIN_WAIT_MS)) || ms >= SETTLE_MAX_MS) {
             String what = "[render] world settled after " + ms + " ms and " + dryDrawn + " throwaway frames (chunks "
-                    + (chunksReady ? "ready" : "still building") + ", skins " + (skins ? "loaded" : "not all loaded") + ")";
+                    + (chunksReady ? "ready" : "still building") + ", skins " + (skins ? "loaded" : "not all loaded: " + skinsMissing()) + ")";
             AurenderMod.LOG.info(what);
             if (rlog != null) {
                 rlog.important(what);
@@ -1838,23 +1838,35 @@ final class Replay {
 
     /**
      * Every player in the world that has a skin to download has it (else the default skin would show in the first
-     * frames). Players whose profile has no textures (offline names, the recorded player itself) never get one.
+     * frames). The game loads a skin only for players in the tab list, from the tab list's profile: players missing
+     * there (server NPCs, often in view in lobbies) are drawn with the default skin whatever happens, and offline names
+     * have no textures, so neither is waited for (waiting on them held every render's start for the full SKIN_WAIT_MS).
      */
     private boolean skinsLoaded() {
-        if (mc.theWorld == null) {
-            return true;
+        return skinsMissing().isEmpty();
+    }
+
+    /** The names of the players whose skins can still arrive and haven't (see skinsLoaded). */
+    private java.util.List<String> skinsMissing() {
+        java.util.List<String> missing = new java.util.ArrayList<String>();
+        if (mc.theWorld == null || handler == null) {
+            return missing;
         }
         try {
             for (Object o : mc.theWorld.playerEntities) {
-                if (o instanceof AbstractClientPlayer && !((AbstractClientPlayer) o).hasSkin()
-                        && ((AbstractClientPlayer) o).getGameProfile().getProperties().containsKey("textures")) {
-                    return false;
+                if (!(o instanceof AbstractClientPlayer) || ((AbstractClientPlayer) o).hasSkin()) {
+                    continue;
+                }
+                net.minecraft.client.network.NetworkPlayerInfo info = handler.getPlayerInfo(((AbstractClientPlayer) o).getUniqueID());
+                if (info != null && info.getGameProfile().getProperties().containsKey("textures")) {
+                    // the UUID's version tells real accounts (4) from server-made ones (NPCs, nicks) in the log
+                    missing.add(info.getGameProfile().getName() + " (UUID v" + ((AbstractClientPlayer) o).getUniqueID().version() + ")");
                 }
             }
         } catch (Throwable t) {
-            return true;
+            missing.clear();
         }
-        return true;
+        return missing;
     }
 
     /**
