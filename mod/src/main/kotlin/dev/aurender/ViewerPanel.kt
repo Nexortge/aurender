@@ -3,6 +3,9 @@
 package dev.aurender
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -27,9 +30,11 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import net.minecraft.client.Minecraft
@@ -147,7 +152,15 @@ internal object ViewerPanel {
 
     @Composable
     fun Content() {
-        Row(Modifier.fillMaxSize()) {
+        val focus = LocalFocusManager.current
+        // a click that nothing took (the picture, the panel's empty space) takes the keyboard from the box that has it
+        Row(Modifier.fillMaxSize().pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false)
+                val up = waitForUpOrCancellation()
+                if (up != null && !up.isConsumed) focus.clearFocus()
+            }
+        }) {
             Spacer(Modifier.weight(1f).fillMaxHeight())
             if (shown) {
                 Panel(Modifier.width(320.dp).fillMaxHeight().onGloballyPositioned {
